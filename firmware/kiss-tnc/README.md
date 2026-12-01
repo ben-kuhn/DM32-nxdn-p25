@@ -3,17 +3,21 @@
 Raw application image for the **Baofeng DM-32UV**, built from the fork's `main` plus the
 transparent KISS TNC work.
 
-- Source: `ba53946f` (upstream DM32 `785576e` plus the `integration/current` series)
-- Image: `rfoundry_dm32.bin`, 801,860 bytes
-- SHA-256: `dc2e43cb3429c58728c0ece7369b9541d34af676c5e434721d360a6a45c4a25d`
+- Source: `b542d6a4` (upstream DM32 `785576e` plus the `integration/current` series)
+- Image: `rfoundry_dm32.bin`, 802,016 bytes
+- SHA-256: `244f764cae2b54a664369a9e7738ef9424460eb3960fc36c9f90e781a67cebf7`
 - Build: Full mode set with **DMR repeater roaming enabled**. Only wireless
   Zone/Channel Share is disabled to fit RAM. M17, P25, NXDN, YSF, D-STAR,
   APRS, roaming and KISS are present.
+- While KISS is on, the radio's APRS side is fully suspended: no APRS RX,
+  station list, messages, digipeater, iGate, sonde or APRS TX. The KISS host is
+  the only consumer of received frames.
 - Includes upstream **M17 fixed-point Codec 2 receive** (`m17-fixed-rx.patch`),
   NXDN48 hotspot fixes, NXDN RAN-only/VOX/talkaround, P25/NXDN Home name
   fixes, Tier III RX validation and radio-wide MDC-1200 PTT ID.
 - RAM: 207,384 / 211,456 bytes (4,072 bytes free); every task stack check passed
 - KISS TX and RX share one 8-slot pool (the link is half duplex).
+- APRS resumes only after KISS is switched off.
 - The AMBE codec is **not** included. The flasher takes it from your own radio.
 
 ## Flash
