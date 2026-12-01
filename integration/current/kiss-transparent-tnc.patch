@@ -22,7 +22,7 @@ index 3c0a8a8..8b2b26d 100644
  | Privacy and encryption | Motorola Basic Privacy, Anytone 16-bit Basic Privacy | ARC4 and AES-256 per the DMR Association interoperability profiles |
  | Programming | The Codeplug Editor on the web site: every RadioFoundry radio over USB or the programming cable, CSV and qdmr YAML import and export, DMR ID database and contacts from RadioID.net. qdmr, over its open-firmware codeplug protocol | an open, published native codeplug format with its own qdmr driver |
 diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
-index 78b95ea..4206e21 100644
+index 78b95ea..46545a5 100644
 --- a/core/aprs/aprs.c
 +++ b/core/aprs/aprs.c
 @@ -54,7 +54,7 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
@@ -114,8 +114,21 @@ index 78b95ea..4206e21 100644
  	if (ok) {
  		aprs_beacon_manual(&aprs_s.bc, aprs_s.now);
  	}
+@@ -371,3 +380,12 @@ bool aprs_host_enabled(void)
+ {
+ 	return aprs_s.cfg.kiss;
+ }
++
++bool aprs_host_igate_tx(void)
++{
++#if CONFIG_APRS_IGATE
++	return aprs_s.cfg.igate_tx;
++#else
++	return false;
++#endif
++}
 diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
-index f39d025..6cc0382 100644
+index f39d025..b31d754 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
 @@ -64,7 +64,7 @@ typedef struct {
@@ -151,16 +164,19 @@ index f39d025..6cc0382 100644
  } aprs_rf_job_t;
  // The radio core starts it: fills job (tones stay valid until aprs_rf_done). False: nothing after all
  bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms);
-@@ -244,7 +253,7 @@ bool aprs_msg_delete(uint8_t i);
+@@ -244,8 +253,10 @@ bool aprs_msg_delete(uint8_t i);
  
  // --- The host link (aprs_host.c) ---
  
 -// The KISS setting is on: the host port is APRS's (KISS frames with the AX.25 half, NMEA positions in any build)
 +// Tools > KISS on USB is on: the host port takes KISS frames for the transparent TNC (NMEA positions in any build)
  bool aprs_host_enabled(void);
++// APRS-IS -> RF is enabled (the helper's SetHardware 'G' lines) while the KISS TNC is off
++bool aprs_host_igate_tx(void);
  
  // --- Calls into the AX.25 half (aprs_ax25.c, CONFIG_APRS_AFSK) that callers outside it use. Built without it they
-@@ -284,13 +293,16 @@ bool aprs_send_message(const char *to, const char *text);
+ // answer "nothing there", so a caller needs no switch of its own ---
+@@ -284,13 +295,18 @@ bool aprs_send_message(const char *to, const char *text);
  bool aprs_send_message_opts(const char *to, const char *text, uint8_t flags);
  // RAM-only override for bench tests (debug link): the callsign ("" = back to the settings / codeplug)
  void aprs_set_test_call(const char *call);
@@ -173,13 +189,23 @@ index f39d025..6cc0382 100644
  void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms);
  // KISS-encoded bytes for the host: copies up to max, returns the count (0 = nothing waiting)
  size_t aprs_host_output(uint8_t *out, size_t max);
++// Drop a partially drained KISS frame (a host that vanished mid-frame): frees its pool slot
++void aprs_host_output_reset(void);
  #else
 +static inline void aprs_host_param(uint8_t cmd, uint8_t value) { (void)cmd; (void)value; }
  static inline bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  {
  	(void)frame;
+@@ -300,6 +316,7 @@ static inline bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_
+ }
+ static inline void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms) { (void)line; (void)n; (void)now_ms; }
+ static inline size_t aprs_host_output(uint8_t *out, size_t max) { (void)out; (void)max; return 0; }
++static inline void aprs_host_output_reset(void) { }
+ static inline const char *aprs_path_text(uint8_t path) { (void)path; return ""; }
+ static inline bool aprs_to_codeplug(void) { return false; }
+ static inline uint8_t aprs_tx_power(uint8_t current) { return current; }
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 234aa94..f02aae0 100644
+index 234aa94..87168f4 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -1,9 +1,9 @@
@@ -355,11 +381,7 @@ index 234aa94..f02aae0 100644
  // --- Host output (lock held) ---
  
 -static bool ring_put(uint8_t b)
-+// One KISS frame into the shared pool, whole or not at all. The frame is encoded as it leaves, so a burst of eight
-+// max-size frames does not lose slots to escape expansion. only_tnc: received AX.25 frames exist only while the TNC
-+// is on; APRS-IS SetHardware lines are also useful with it off (the helper still reads them).
-+static void host_emit_any(uint8_t type, const uint8_t *data, size_t n, bool only_tnc)
- {
+-{
 -	if (aprs_s.r_len >= OUT_RING) {
 -		return false;
 -	}
@@ -370,7 +392,11 @@ index 234aa94..f02aae0 100644
 -
 -// One KISS frame into the ring, whole or not at all
 -static void host_emit(uint8_t type, const uint8_t *data, size_t n)
--{
++// One KISS frame into the shared pool, whole or not at all. The frame is encoded as it leaves, so a burst of eight
++// max-size frames does not lose slots to escape expansion. only_tnc: received AX.25 frames exist only while the TNC
++// is on; APRS-IS SetHardware lines are also useful with it off (the helper still reads them).
++static void host_emit_any(uint8_t type, const uint8_t *data, size_t n, bool only_tnc)
+ {
 -	if (!aprs_s.cfg.kiss) {
 +	if (only_tnc && !aprs_s.cfg.kiss) {
  		return;
@@ -505,17 +531,26 @@ index 234aa94..f02aae0 100644
  	// The alias's first word when it is a callsign, else the DMR ID (AX.25 calls are 6 characters plus the SSID)
  	char call[AX25_CALL_LEN + 4];
  	size_t n = 0;
-@@ -786,13 +852,19 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
- 		memcpy(aprs_s.last_frame, frame, n);
- 		aprs_s.last_frame_len = (uint16_t)n;
- 	}
+@@ -779,20 +845,27 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+ {
+ 	ax25_frame_t f;
+ 	aprs_parsed_t p;
+-	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI && f.pid == AX25_PID_NONE;
+ 	LOCK();
+ 	aprs_s.now = now_ms;
 +	// A TNC hands the host every FCS-valid frame, whatever its control field, PID or addresses: the host owns AX.25.
-+	// The radio's APRS receive side is fully off while the TNC runs: no station list, messages, digipeater or iGate.
++	// The radio's APRS receive side is fully off while the TNC runs: no decode, last-frame viewer, station list,
++	// messages, digipeater or iGate.
 +	host_emit(KISS_CMD_DATA, frame, n);
 +	if (aprs_s.cfg.kiss) {
 +		UNLOCK();
 +		return;
 +	}
+ 	if (frame && n && n <= sizeof aprs_s.last_frame) {
+ 		memcpy(aprs_s.last_frame, frame, n);
+ 		aprs_s.last_frame_len = (uint16_t)n;
+ 	}
++	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI && f.pid == AX25_PID_NONE;
  	if (!ok) {
  		aprs_s.v.rx_bad++;
  		UNLOCK();
@@ -526,7 +561,7 @@ index 234aa94..f02aae0 100644
  	if (aprs_s.me_ok && ax25_addr_equal(&f.src, &aprs_s.me)) {
  		UNLOCK();
  		return;		// our own packet, digipeated back
-@@ -805,7 +877,7 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+@@ -805,7 +878,7 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  	if (p.type == APRS_T_THIRD_PARTY && aprs_s.me_ok) {
  		third_party_in(&f);
  	}
@@ -535,7 +570,48 @@ index 234aa94..f02aae0 100644
  	    aprs_igate_rf_to_is(&aprs_s.dedup_gate, &f, &aprs_s.me, now_ms, aprs_s.gate, sizeof(aprs_s.gate)) == APRS_GATE_OK) {
  		host_is_line(aprs_s.gate, strlen(aprs_s.gate));
  		aprs_s.v.igated++;
-@@ -958,10 +1030,11 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -859,7 +932,7 @@ bool aprs_scope_snapshot(int16_t out[APRS_SCOPE_SAMPLES], uint32_t *seq, uint32_
+ 	if (!out || !seq || !stamp)
+ 		return false;
+ 	LOCK();
+-	bool ready = aprs_s.scope_count == APRS_SCOPE_SAMPLES;
++	bool ready = !aprs_s.cfg.kiss && aprs_s.scope_count == APRS_SCOPE_SAMPLES;
+ 	if (ready) {
+ 		memcpy(out, aprs_s.scope_samples, sizeof aprs_s.scope_samples);
+ 		*seq = aprs_s.scope_seq;
+@@ -875,17 +948,20 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
+ 	// Keep the newest 64 consecutive samples. Do not hold the lock through demod_frame.
+ 	if (n) {
+ 		LOCK();
+-		size_t k = n > APRS_SCOPE_SAMPLES ? APRS_SCOPE_SAMPLES : n;
+-		size_t keep = aprs_s.scope_count;
+-		if (keep + k > APRS_SCOPE_SAMPLES)
+-			keep = APRS_SCOPE_SAMPLES - k;
+-		memmove(aprs_s.scope_samples,
+-			aprs_s.scope_samples + aprs_s.scope_count - keep, keep * sizeof *s);
+-		memcpy(aprs_s.scope_samples + keep, s + n - k, k * sizeof *s);
+-		aprs_s.scope_count = (uint8_t)(keep + k);
+-		if (aprs_s.scope_count == APRS_SCOPE_SAMPLES) {
+-			aprs_s.scope_seq++;
+-			aprs_s.scope_stamp = now_ms;
++		// The APRS scope is an APRS screen: it does not update while the KISS host owns the receiver.
++		if (!aprs_s.cfg.kiss) {
++			size_t k = n > APRS_SCOPE_SAMPLES ? APRS_SCOPE_SAMPLES : n;
++			size_t keep = aprs_s.scope_count;
++			if (keep + k > APRS_SCOPE_SAMPLES)
++				keep = APRS_SCOPE_SAMPLES - k;
++			memmove(aprs_s.scope_samples,
++				aprs_s.scope_samples + aprs_s.scope_count - keep, keep * sizeof *s);
++			memcpy(aprs_s.scope_samples + keep, s + n - k, k * sizeof *s);
++			aprs_s.scope_count = (uint8_t)(keep + k);
++			if (aprs_s.scope_count == APRS_SCOPE_SAMPLES) {
++				aprs_s.scope_seq++;
++				aprs_s.scope_stamp = now_ms;
++			}
+ 		}
+ 		UNLOCK();
+ 	}
+@@ -958,10 +1034,11 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  {
  	const hal_afsk_t *h = board.afsk;
  	bool own = rx_by_board();
@@ -550,7 +626,7 @@ index 234aa94..f02aae0 100644
  	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde ||
  	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
-@@ -1066,7 +1139,8 @@ bool aprs_rx_listening(void)
+@@ -1066,7 +1143,8 @@ bool aprs_rx_listening(void)
  bool aprs_rf_pending(void)
  {
  	LOCK();
@@ -560,7 +636,7 @@ index 234aa94..f02aae0 100644
  	UNLOCK();
  	return p;
  }
-@@ -1084,11 +1158,17 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1084,11 +1162,17 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  {
  	LOCK();
  	aprs_s.now = now_ms;
@@ -580,7 +656,7 @@ index 234aa94..f02aae0 100644
  	hdlc_enc_t e;
  	uint8_t n = 0;
  	for (;;) {
-@@ -1097,13 +1177,15 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1097,13 +1181,15 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		n = 0;
  		// Frames back to back, one flag between them, as many as fit with the tail. A flag leaves the NRZI level as
  		// it found it and resets the stuffing count, so taking the tail's extra flags back off is exact
@@ -599,7 +675,7 @@ index 234aa94..f02aae0 100644
  			n++;
  		}
  		if (n > 0 || flags <= MIN_FLAGS) {
-@@ -1118,13 +1200,18 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1118,13 +1204,18 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		UNLOCK();
  		return false;
  	}
@@ -620,7 +696,7 @@ index 234aa94..f02aae0 100644
  	aprs_s.v.rf_active = true;
  	aprs_changed();
  	UNLOCK();
-@@ -1145,14 +1232,24 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
+@@ -1145,14 +1236,24 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
  			aprs_s.v.rf_failed++;
  			aprs_s.v.rf_fail = (uint8_t)r;
  		}
@@ -651,7 +727,7 @@ index 234aa94..f02aae0 100644
  		aprs_s.rf_next_ms = now_ms + RF_RETRY_MS;
  	}
  	aprs_s.taken = 0;
-@@ -1173,6 +1270,10 @@ uint8_t aprs_tx_power(uint8_t current)
+@@ -1173,6 +1274,10 @@ uint8_t aprs_tx_power(uint8_t current)
  bool aprs_send_status(const char *text)
  {
  	LOCK();
@@ -662,16 +738,16 @@ index 234aa94..f02aae0 100644
  	size_t n = aprs_build_status(text, aprs_s.info, sizeof(aprs_s.info));
  	bool ok = n != 0 && aprs_s.block == APRS_OK && queue_frame(K_STATUS, aprs_path_text(aprs_s.cfg.path), aprs_s.info, n);
  	if (n != 0) {
-@@ -1201,7 +1302,7 @@ static char *message_coord(char *p, int32_t value, bool lon)
- 
- bool aprs_send_message_opts(const char *to, const char *text, uint8_t flags)
- {
--	if (to == NULL || text == NULL)
-+	if (to == NULL || text == NULL || aprs_s.cfg.kiss)
+@@ -1237,7 +1342,7 @@ bool aprs_send_message_opts(const char *to, const char *text, uint8_t flags)
+ 		xl += cn;
+ 	}
+ 	LOCK();
+-	if (rf_block() != APRS_OK) {
++	if (aprs_s.cfg.kiss || rf_block() != APRS_OK) {
+ 		UNLOCK();
  		return false;
- 	ax25_addr_t x;
- 	size_t tl = strlen(to), xl = strlen(text);
-@@ -1369,17 +1470,11 @@ bool aprs_msg_delete(uint8_t i)
+ 	}
+@@ -1369,17 +1474,11 @@ bool aprs_msg_delete(uint8_t i)
  
  bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  {
@@ -692,7 +768,7 @@ index 234aa94..f02aae0 100644
  		aprs_s.v.host_dropped++;
  	}
  	(void)now_ms;
-@@ -1387,12 +1482,28 @@ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+@@ -1387,12 +1486,28 @@ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  	return ok;
  }
  
@@ -722,7 +798,23 @@ index 234aa94..f02aae0 100644
  		aprs_igate_env_t env = { heard_direct, heard_rf, NULL };
  		size_t len;
  		if (aprs_igate_is_to_rf(&aprs_s.dedup_is, line, n, &aprs_s.me, &env, now_ms, aprs_s.info, sizeof(aprs_s.info), &len) &&
-@@ -1413,10 +1524,49 @@ size_t aprs_host_output(uint8_t *out, size_t max)
+@@ -1409,14 +1524,65 @@ void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms)
+ #endif
+ }
+ 
++void aprs_host_output_reset(void)
++{
++	LOCK();
++	if (aprs_s.out_slot != 0xFFu) {
++		pool_free(aprs_s.out_slot);
++		aprs_s.out_slot = 0xFFu;
++	}
++	aprs_s.out_pos = 0;
++	aprs_s.out_esc = 0;
++	UNLOCK();
++}
++
+ size_t aprs_host_output(uint8_t *out, size_t max)
  {
  	LOCK();
  	size_t n = 0;
@@ -777,7 +869,7 @@ index 234aa94..f02aae0 100644
  	UNLOCK();
  	return n;
 diff --git a/core/aprs/aprs_host.c b/core/aprs/aprs_host.c
-index 615eb8d..b2c713d 100644
+index 615eb8d..1ae607a 100644
 --- a/core/aprs/aprs_host.c
 +++ b/core/aprs/aprs_host.c
 @@ -1,6 +1,6 @@
@@ -788,7 +880,7 @@ index 615eb8d..b2c713d 100644
  #include <string.h>
  #include "config.h"
  #include "aprs/aprs_host.h"
-@@ -26,10 +26,11 @@ static bool nmea_on;		// collecting a '$' line
+@@ -26,10 +26,12 @@ static bool nmea_on;		// collecting a '$' line
  bool aprs_host_claims(uint8_t b)
  {
  #if CONFIG_APRS_AFSK
@@ -796,14 +888,25 @@ index 615eb8d..b2c713d 100644
 -#else
 -	return aprs_host_enabled() && b == '$';
 +	if (b == KISS_FEND) {
-+		return aprs_host_enabled();	// Tools > KISS on USB
++		// Tools > KISS on USB, or the APRS-IS helper's 'G' lines when iGate TX is on and the TNC is off
++		return aprs_host_enabled() || aprs_host_igate_tx();
 +	}
  #endif
 +	return b == '$';	// NMEA positions for APRS, independent of the TNC
  }
  
  bool aprs_host_in_frame(void)
-@@ -52,6 +53,15 @@ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
+@@ -44,6 +46,9 @@ bool aprs_host_in_frame(void)
+ #if CONFIG_APRS_AFSK
+ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
+ {
++	if (n == 0) {
++		return;
++	}
+ 	uint8_t type = f[0];
+ 	if (type == KISS_CMD_RETURN || (type >> 4) != 0) {
+ 		return;		// leave KISS mode (nothing to leave), or another port
+@@ -52,6 +57,15 @@ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
  	case KISS_CMD_DATA:
  		aprs_host_frame(f + 1, n - 1u, now_ms);
  		break;
@@ -819,7 +922,7 @@ index 615eb8d..b2c713d 100644
  	case KISS_CMD_SETHW:
  		if (n >= 2 && f[1] == KISS_TAG_IS_LINE) {
  			aprs_host_is_line((const char *)f + 2, n - 2u, now_ms);
-@@ -60,7 +70,7 @@ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
+@@ -60,7 +74,7 @@ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
  		}
  		break;
  	default:
@@ -917,10 +1020,10 @@ index ca6cd18..299865e 100644
  //             to idle after HOSTLINK_CPS_IDLE_MS without a CPS byte (side protocol frames don't count)
  //
 diff --git a/core/net/kiss_tcp.c b/core/net/kiss_tcp.c
-index e7fc052..47d8e8e 100644
+index e7fc052..b946a38 100644
 --- a/core/net/kiss_tcp.c
 +++ b/core/net/kiss_tcp.c
-@@ -1,10 +1,11 @@
+@@ -1,13 +1,15 @@
  // SPDX-License-Identifier: MIT
  // Copyright (c) 2026 The RadioFoundry Authors
  // KISS over TCP on port 8001 (see net_svc.h): the KISS framing of Chepponis and Karn ("The KISS TNC", 1987) on a TCP
@@ -936,6 +1039,66 @@ index e7fc052..47d8e8e 100644
  #include "config.h"
  #if CONFIG_NET_KISS	// the whole file
  #include "net/net_svc.h"
++#include "net/net.h"
+ #include "net/tcp.h"
+ #include "aprs/kiss.h"
+ #include "aprs/aprs.h"
+@@ -29,6 +31,7 @@ static void k_opened(int c)
+ 	}
+ 	client = c;
+ 	kiss_dec_init(&in);
++	net_tnc_reset();
+ 	st.conns++;
+ }
+ 
+@@ -52,6 +55,7 @@ static void k_peer_closed(int c)
+ 	tcp_close(c);
+ 	if (c == client) {
+ 		client = -1;
++		net_tnc_reset();
+ 	}
+ }
+ 
+@@ -60,6 +64,7 @@ static void k_closed(int c, bool error)
+ 	(void)error;
+ 	if (c == client) {
+ 		client = -1;
++		net_tnc_reset();
+ 	}
+ }
+ 
+diff --git a/core/net/net.c b/core/net/net.c
+index 4659428..eb4219f 100644
+--- a/core/net/net.c
++++ b/core/net/net.c
+@@ -76,6 +76,14 @@ static void tnc_route(const uint8_t *f, size_t n)
+ 	}
+ }
+ 
++// A client that vanished mid-frame leaves one partially encoded frame in the TNC pool: drop it, and the stream's
++// half-decoded state, before the next client starts.
++void net_tnc_reset(void)
++{
++	kiss_dec_init(&tnc_out);
++	aprs_host_output_reset();
++}
++
+ // What the APRS engine has for the host goes to the TCP services while one takes it, instead of the serial / UDP
+ // port (hostlink.c leaves the output alone then)
+ static void tnc_pump(void)
+diff --git a/core/net/net.h b/core/net/net.h
+index 15955cc..f8acdb4 100644
+--- a/core/net/net.h
++++ b/core/net/net.h
+@@ -19,6 +19,8 @@ void net_start(uint32_t salt);
+ void net_poll(uint32_t now_ms, bool link_up);
+ // A TCP service takes the APRS engine's KISS output now (KISS over TCP, APRS-IS): the host link leaves it alone
+ bool net_tnc_taken(void);
++// Drop a partially drained KISS frame after the KISS TCP client changes
++void net_tnc_reset(void);
+ 
+ // The services' state and counters as key=value lines (the debug link's net view section)
+ #include "debuglink/dl_fmt.h"
 diff --git a/core/net/net_svc.h b/core/net/net_svc.h
 index 0e54f1b..c12fa47 100644
 --- a/core/net/net_svc.h
@@ -1954,6 +2117,19 @@ index 82b9aaf..7673df4 100644
  	CHECK(host_out_has("GQ1ABC-9>APZRDF,WIDE1-1,WIDE2-1,qAR,Q1TST-7:=4903.50N/07201.75W>Mobile"));
  	// digipeated (fill-in): our call in the path, used (TNC2 stars the last used entry)
  	CHECK(wait_start(1, 5000));
+diff --git a/tests/host/netSvcCases.c b/tests/host/netSvcCases.c
+index 6f41e36..fc5a91a 100644
+--- a/tests/host/netSvcCases.c
++++ b/tests/host/netSvcCases.c
+@@ -49,6 +49,8 @@ size_t aprs_host_output(uint8_t *out, size_t max)
+ 	return n;
+ }
+ 
++void aprs_host_output_reset(void) { }
++
+ bool aprs_host_enabled(void)
+ {
+ 	return kiss_on;
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
 index 3f9fac4..90ba794 100644
 --- a/tests/host/sim/ui_sim.c
