@@ -121,7 +121,7 @@ index f39d025..6cc0382 100644
  {
  	(void)frame;
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 234aa94..5f8d93a 100644
+index 234aa94..175739b 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -1,9 +1,9 @@
@@ -176,7 +176,123 @@ index 234aa94..5f8d93a 100644
  	}
  	if (board.afsk == NULL || board.afsk->tx_start == NULL) {
  		return APRS_NO_AFSK;
-@@ -352,44 +354,24 @@ static void queue_drop(uint8_t count)
+@@ -289,10 +291,55 @@ static uint8_t rf_block(void)
+ }
+ 
+ 
++// One 8-slot pool shared by RX and TX (the link is half duplex).
++static uint8_t pool_alloc(void)
++{
++	for (uint8_t i = 0; i < FRAME_POOL; i++) {
++		if ((aprs_s.pool_used & (uint8_t)(1u << i)) == 0) {
++			aprs_s.pool_used |= (uint8_t)(1u << i);
++			return i;
++		}
++	}
++	return 0xFFu;
++}
++
++static void pool_free(uint8_t slot)
++{
++	if (slot < FRAME_POOL) {
++		aprs_s.pool_used &= (uint8_t)~(1u << slot);
++	}
++}
++
++static bool tx_push(uint8_t slot)
++{
++	if (aprs_s.tx_count >= FRAME_POOL) {
++		return false;
++	}
++	aprs_s.txq[aprs_s.tx_tail] = slot;
++	aprs_s.tx_tail = (uint8_t)((aprs_s.tx_tail + 1u) % FRAME_POOL);
++	aprs_s.tx_count++;
++	return true;
++}
++
++static bool rx_push(uint8_t slot)
++{
++	if (aprs_s.rx_count >= FRAME_POOL) {
++		return false;
++	}
++	aprs_s.rxq[aprs_s.rx_tail] = slot;
++	aprs_s.rx_tail = (uint8_t)((aprs_s.rx_tail + 1u) % FRAME_POOL);
++	aprs_s.rx_count++;
++	return true;
++}
++
+ // Queue an AX.25 UI frame from us (lock held); path: a comma list or "" / NULL
+ static bool queue_frame(uint8_t kind, const char *path, const char *info, size_t n)
+ {
+-	if (aprs_s.qn >= QUEUE_LEN || !aprs_s.me_ok) {
++	if (!aprs_s.me_ok) {
++		return false;
++	}
++	uint8_t slot = pool_alloc();
++	if (slot == 0xFFu) {
+ 		return false;
+ 	}
+ 	ax25_frame_t f;
+@@ -314,82 +361,82 @@ static bool queue_frame(uint8_t kind, const char *path, const char *info, size_t
+ 	f.pid = AX25_PID_NONE;
+ 	f.info = (const uint8_t *)info;
+ 	f.info_len = (uint16_t)n;
+-	qframe_t *q = &aprs_s.q[aprs_s.qn];
++	frame_t *q = &aprs_s.pool[slot];
+ 	q->len = (uint16_t)ax25_encode(&f, q->data, sizeof(q->data));
+-	if (q->len == 0) {
++	if (q->len == 0 || !tx_push(slot)) {
++		pool_free(slot);
+ 		return false;
+ 	}
+ 	q->kind = kind;
+ 	q->tries = 0;
+-	aprs_s.qn++;
+ 	aprs_changed();
+ 	return true;
+ }
+ 
+-// Raw frame (digipeated, from the host) into the queue (lock held)
++// Raw frame (digipeated, from the host) into the TX queue (lock held)
+ static bool queue_raw(uint8_t kind, const uint8_t *frame, size_t n)
+ {
+-	if (aprs_s.qn >= QUEUE_LEN || n > AX25_FRAME_MAX) {
++	if (n > AX25_FRAME_MAX) {
++		return false;
++	}
++	uint8_t slot = pool_alloc();
++	if (slot == 0xFFu) {
+ 		return false;
+ 	}
+-	qframe_t *q = &aprs_s.q[aprs_s.qn++];
++	frame_t *q = &aprs_s.pool[slot];
+ 	memcpy(q->data, frame, n);
+ 	q->len = (uint16_t)n;
+ 	q->kind = kind;
+ 	q->tries = 0;
++	if (!tx_push(slot)) {
++		pool_free(slot);
++		return false;
++	}
+ 	aprs_changed();
+ 	return true;
+ }
+ 
+ static void queue_drop(uint8_t count)
+ {
+-	if (count > aprs_s.qn) {
+-		count = aprs_s.qn;
++	if (count > aprs_s.tx_count) {
++		count = aprs_s.tx_count;
+ 	}
+-	memmove(&aprs_s.q[0], &aprs_s.q[count], (size_t)(aprs_s.qn - count) * sizeof(qframe_t));
+-	aprs_s.qn = (uint8_t)(aprs_s.qn - count);
++	for (uint8_t i = 0; i < count; i++) {
++		pool_free(aprs_s.txq[aprs_s.tx_head]);
++		aprs_s.tx_head = (uint8_t)((aprs_s.tx_head + 1u) % FRAME_POOL);
++	}
++	aprs_s.tx_count = (uint8_t)(aprs_s.tx_count - count);
+ }
  
  // --- Host output (lock held) ---
  
@@ -191,7 +307,7 @@ index 234aa94..5f8d93a 100644
 -}
 -
 -// One KISS frame into the ring, whole or not at all
-+// One KISS frame into the receive queue, whole or not at all. The frame is encoded as it leaves, so a burst of eight
++// One KISS frame into the shared pool, whole or not at all. The frame is encoded as it leaves, so a burst of eight
 +// max-size frames does not lose slots to escape expansion.
  static void host_emit(uint8_t type, const uint8_t *data, size_t n)
  {
@@ -201,9 +317,13 @@ index 234aa94..5f8d93a 100644
 -	size_t need = 3u;
 -	for (size_t i = 0; i < n; i++) {
 -		need += (data[i] == KISS_FEND || data[i] == KISS_FESC) ? 2u : 1u;
--	}
++	if (n + 1u > FRAME_BYTES) {
++		aprs_s.v.host_dropped++;
++		return;
+ 	}
 -	if (need + (type == KISS_FEND || type == KISS_FESC ? 1u : 0u) > (size_t)(OUT_RING - aprs_s.r_len)) {
-+	if (n + 1u > RX_SLOT_BYTES || aprs_s.rq_count >= RX_QUEUE_LEN) {
++	uint8_t slot = pool_alloc();
++	if (slot == 0xFFu) {
  		aprs_s.v.host_dropped++;
  		return;
  	}
@@ -219,18 +339,22 @@ index 234aa94..5f8d93a 100644
 -		} else {
 -			ring_put(data[i]);
 -		}
-+	uint8_t i = (uint8_t)((aprs_s.rq_head + aprs_s.rq_count) % RX_QUEUE_LEN);
-+	aprs_s.rq[i].data[0] = type;
++	frame_t *f = &aprs_s.pool[slot];
++	f->data[0] = type;
 +	if (n != 0) {
-+		memcpy(aprs_s.rq[i].data + 1u, data, n);
++		memcpy(f->data + 1u, data, n);
++	}
++	f->len = (uint16_t)(n + 1u);
++	if (!rx_push(slot)) {
++		pool_free(slot);
++		aprs_s.v.host_dropped++;
++		return;
  	}
 -	ring_put(KISS_FEND);
-+	aprs_s.rq[i].len = (uint16_t)(n + 1u);
-+	aprs_s.rq_count++;
  	aprs_s.v.host_out++;
  }
  
-@@ -494,8 +476,14 @@ void aprs_ax25_view(aprs_view_t *v)
+@@ -494,8 +541,19 @@ void aprs_ax25_view(aprs_view_t *v)
  
  void aprs_ax25_init(uint32_t now_ms)
  {
@@ -242,12 +366,17 @@ index 234aa94..5f8d93a 100644
 +	aprs_s.tnc_persist = APRS_CSMA_PERSIST;
 +	aprs_s.tnc_slot_ms = APRS_CSMA_SLOT_MS;
 +	aprs_s.tnc_fullduplex = false;
-+	aprs_s.rq_head = aprs_s.rq_count = 0;
-+	aprs_s.enc_len = aprs_s.enc_pos = 0;
++	aprs_s.pool_used = 0;
++	aprs_s.tx_head = aprs_s.tx_tail = aprs_s.tx_count = 0;
++	aprs_s.rx_head = aprs_s.rx_tail = aprs_s.rx_count = 0;
++	aprs_s.out_slot = 0xFFu;
++	aprs_s.out_pos = 0;
++	aprs_s.out_esc = 0;
++	aprs_s.taken = 0;
  	aprs_s.msg_seq = (uint16_t)(now_ms % 900u);
  }
  
-@@ -508,13 +496,6 @@ void aprs_ax25_poll(uint32_t now_ms)
+@@ -508,13 +566,6 @@ void aprs_ax25_poll(uint32_t now_ms)
  
  void aprs_ax25_tick(uint32_t now_ms)
  {
@@ -261,7 +390,7 @@ index 234aa94..5f8d93a 100644
  #if CONFIG_APRS_RX
  	bool expired = false;
  	for (uint8_t i = 0; i < aprs_s.nst; i++) {
-@@ -786,13 +767,15 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+@@ -786,13 +837,15 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  		memcpy(aprs_s.last_frame, frame, n);
  		aprs_s.last_frame_len = (uint16_t)n;
  	}
@@ -278,7 +407,7 @@ index 234aa94..5f8d93a 100644
  	if (aprs_s.me_ok && ax25_addr_equal(&f.src, &aprs_s.me)) {
  		UNLOCK();
  		return;		// our own packet, digipeated back
-@@ -960,8 +943,9 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -960,8 +1013,9 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  	bool own = rx_by_board();
  	bool sonde = r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
@@ -290,7 +419,22 @@ index 234aa94..5f8d93a 100644
  	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde ||
  	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
-@@ -1088,7 +1072,13 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1066,7 +1120,8 @@ bool aprs_rx_listening(void)
+ bool aprs_rf_pending(void)
+ {
+ 	LOCK();
+-	bool p = aprs_s.qn > 0 && aprs_s.taken == 0 && aprs_s.block == APRS_OK && (int32_t)(aprs_s.now - aprs_s.rf_next_ms) >= 0;
++	bool p = aprs_s.tx_count > 0 && aprs_s.taken == 0 && aprs_s.block == APRS_OK &&
++		 (int32_t)(aprs_s.now - aprs_s.rf_next_ms) >= 0;
+ 	UNLOCK();
+ 	return p;
+ }
+@@ -1084,11 +1139,17 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ {
+ 	LOCK();
+ 	aprs_s.now = now_ms;
+-	if (aprs_s.qn == 0 || aprs_s.block != APRS_OK || aprs_s.taken != 0) {
++	if (aprs_s.tx_count == 0 || aprs_s.block != APRS_OK || aprs_s.taken != 0) {
  		UNLOCK();
  		return false;
  	}
@@ -305,12 +449,17 @@ index 234aa94..5f8d93a 100644
  	hdlc_enc_t e;
  	uint8_t n = 0;
  	for (;;) {
-@@ -1099,11 +1089,11 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1097,13 +1158,15 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ 		n = 0;
+ 		// Frames back to back, one flag between them, as many as fit with the tail. A flag leaves the NRZI level as
  		// it found it and resets the stuffing count, so taking the tail's extra flags back off is exact
- 		while (ok && n < aprs_s.qn) {
+-		while (ok && n < aprs_s.qn) {
++		while (ok && n < aprs_s.tx_count) {
++			uint8_t slot = aprs_s.txq[(aprs_s.tx_head + n) % FRAME_POOL];
  			hdlc_enc_t keep = e;
 -			if (!hdlc_enc_frame(&e, aprs_s.q[n].data, aprs_s.q[n].len) || !hdlc_enc_flags(&e, TAIL_FLAGS)) {
-+			if (!hdlc_enc_frame(&e, aprs_s.q[n].data, aprs_s.q[n].len) || !hdlc_enc_flags(&e, (uint16_t)tail)) {
++			if (!hdlc_enc_frame(&e, aprs_s.pool[slot].data, aprs_s.pool[slot].len) ||
++			    !hdlc_enc_flags(&e, (uint16_t)tail)) {
  				e = keep;
  				break;
  			}
@@ -319,7 +468,7 @@ index 234aa94..5f8d93a 100644
  			n++;
  		}
  		if (n > 0 || flags <= MIN_FLAGS) {
-@@ -1118,13 +1108,18 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1118,13 +1181,18 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		UNLOCK();
  		return false;
  	}
@@ -340,17 +489,38 @@ index 234aa94..5f8d93a 100644
  	aprs_s.v.rf_active = true;
  	aprs_changed();
  	UNLOCK();
-@@ -1147,7 +1142,8 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
+@@ -1145,14 +1213,24 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
+ 			aprs_s.v.rf_failed++;
+ 			aprs_s.v.rf_fail = (uint8_t)r;
  		}
- 		uint8_t keep = 0;
- 		for (uint8_t i = 0; i < aprs_s.taken && i < aprs_s.qn; i++) {
+-		uint8_t keep = 0;
+-		for (uint8_t i = 0; i < aprs_s.taken && i < aprs_s.qn; i++) {
 -			if (++aprs_s.q[i].tries < RF_TRIES) {
-+			// A host frame is the host's to retransmit: KISS has no acknowledgement to tell it otherwise.
-+			if (aprs_s.q[i].kind != K_HOST && ++aprs_s.q[i].tries < RF_TRIES) {
- 				aprs_s.q[keep++] = aprs_s.q[i];
+-				aprs_s.q[keep++] = aprs_s.q[i];
++		// Retry our own frames, drop host frames (KISS has no acknowledgement) and keep the rest in order.
++		uint8_t keep = 0, tmp[FRAME_POOL];
++		for (uint8_t i = 0; i < aprs_s.taken && i < aprs_s.tx_count; i++) {
++			uint8_t slot = aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL];
++			if (aprs_s.pool[slot].kind != K_HOST && ++aprs_s.pool[slot].tries < RF_TRIES) {
++				tmp[keep++] = slot;
++			} else {
++				pool_free(slot);
  			}
  		}
-@@ -1369,17 +1365,11 @@ bool aprs_msg_delete(uint8_t i)
+-		memmove(&aprs_s.q[keep], &aprs_s.q[aprs_s.taken], (size_t)(aprs_s.qn - aprs_s.taken) * sizeof(qframe_t));
+-		aprs_s.qn = (uint8_t)(aprs_s.qn - aprs_s.taken + keep);
++		for (uint8_t i = aprs_s.taken; i < aprs_s.tx_count; i++) {
++			tmp[keep++] = aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL];
++		}
++		for (uint8_t i = 0; i < keep; i++) {
++			aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL] = tmp[i];
++		}
++		aprs_s.tx_count = keep;
++		aprs_s.tx_tail = (uint8_t)((aprs_s.tx_head + keep) % FRAME_POOL);
+ 		aprs_s.rf_next_ms = now_ms + RF_RETRY_MS;
+ 	}
+ 	aprs_s.taken = 0;
+@@ -1369,17 +1447,11 @@ bool aprs_msg_delete(uint8_t i)
  
  bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  {
@@ -371,7 +541,7 @@ index 234aa94..5f8d93a 100644
  		aprs_s.v.host_dropped++;
  	}
  	(void)now_ms;
-@@ -1387,6 +1377,22 @@ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+@@ -1387,6 +1459,22 @@ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  	return ok;
  }
  
@@ -394,7 +564,7 @@ index 234aa94..5f8d93a 100644
  void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms)
  {
  #if CONFIG_APRS_IGATE
-@@ -1413,10 +1419,30 @@ size_t aprs_host_output(uint8_t *out, size_t max)
+@@ -1413,10 +1501,49 @@ size_t aprs_host_output(uint8_t *out, size_t max)
  {
  	LOCK();
  	size_t n = 0;
@@ -403,29 +573,48 @@ index 234aa94..5f8d93a 100644
 -		aprs_s.r_head = (uint16_t)((aprs_s.r_head + 1u) % OUT_RING);
 -		aprs_s.r_len--;
 +	while (n < max) {
-+		if (aprs_s.enc_pos >= aprs_s.enc_len) {
-+			if (aprs_s.rq_count == 0) {
++		if (aprs_s.out_slot == 0xFFu) {
++			if (aprs_s.rx_count == 0) {
 +				break;
 +			}
-+			uint8_t i = aprs_s.rq_head;
-+			size_t k = kiss_encode(aprs_s.rq[i].data[0], aprs_s.rq[i].data + 1u,
-+					       (size_t)aprs_s.rq[i].len - 1u, aprs_s.enc, sizeof aprs_s.enc);
-+			aprs_s.rq_head = (uint8_t)((aprs_s.rq_head + 1u) % RX_QUEUE_LEN);
-+			aprs_s.rq_count--;
-+			aprs_s.enc_pos = 0;
-+			aprs_s.enc_len = (uint16_t)k;
-+			if (k == 0) {
-+				aprs_s.v.host_dropped++;
-+				continue;
++			aprs_s.out_slot = aprs_s.rxq[aprs_s.rx_head];
++			aprs_s.rx_head = (uint8_t)((aprs_s.rx_head + 1u) % FRAME_POOL);
++			aprs_s.rx_count--;
++			aprs_s.out_pos = 0;
++			aprs_s.out_esc = 0;
++		}
++		frame_t *f = &aprs_s.pool[aprs_s.out_slot];
++		if (aprs_s.out_esc != 0) {
++			out[n++] = aprs_s.out_esc;
++			aprs_s.out_esc = 0;
++			continue;
++		}
++		if (aprs_s.out_pos == 0) {
++			out[n++] = KISS_FEND;
++			aprs_s.out_pos = 1;
++			continue;
++		}
++		if (aprs_s.out_pos <= f->len) {
++			uint8_t b = f->data[aprs_s.out_pos - 1u];
++			aprs_s.out_pos++;
++			if (b == KISS_FEND) {
++				out[n++] = KISS_FESC;
++				aprs_s.out_esc = KISS_TFEND;
++			} else if (b == KISS_FESC) {
++				out[n++] = KISS_FESC;
++				aprs_s.out_esc = KISS_TFESC;
++			} else {
++				out[n++] = b;
 +			}
++			continue;
 +		}
-+		size_t take = (size_t)aprs_s.enc_len - aprs_s.enc_pos;
-+		if (take > max - n) {
-+			take = max - n;
++		if (aprs_s.out_pos == f->len + 1u) {
++			out[n++] = KISS_FEND;
++			aprs_s.out_pos++;
++			continue;
 +		}
-+		memcpy(out + n, aprs_s.enc + aprs_s.enc_pos, take);
-+		aprs_s.enc_pos = (uint16_t)(aprs_s.enc_pos + take);
-+		n += take;
++		pool_free(aprs_s.out_slot);
++		aprs_s.out_slot = 0xFFu;
  	}
  	UNLOCK();
  	return n;
@@ -482,31 +671,58 @@ index 615eb8d..b2c713d 100644
  }
  
 diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
-index 67bc56c..c4b388e 100644
+index 67bc56c..d1ddcb7 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
-@@ -15,14 +15,17 @@
+@@ -15,21 +15,20 @@
  #include "aprs/aprs_igate.h"	// the digipeater modes are a setting
  #if CONFIG_APRS_AFSK
  #include "aprs/afsk.h"
 +#include "aprs/kiss.h"
  
 -#define QUEUE_LEN	2		// frames waiting for the air
-+#define QUEUE_LEN	8		// frames waiting for the air (a host's KISS window, not just our own packets)
  #define TONES_BYTES	512		// one transmission: preamble, frames, tail (4096 symbols, 3.4 s)
- #if CONFIG_APRS_RX
+-#if CONFIG_APRS_RX
 -#define OUT_RING	512		// KISS bytes for the host: received frames, iGate lines
-+#define RX_QUEUE_LEN	8		// frames waiting for the host: received packets and iGate lines
- #else
+-#else
 -#define OUT_RING	256		// only our own lines to APRS-IS
-+#define RX_QUEUE_LEN	2		// only our own lines to APRS-IS
- #endif
-+#define RX_SLOT_BYTES	(KISS_FRAME_MAX + 1u)	// the type byte and the largest payload (an iGate line is one longer)
-+#define RX_WIRE_BYTES	(2u * RX_SLOT_BYTES + 2u)	// one slot escaped, FENDs included
+-#endif
++// One 8-slot pool for both directions: the link is half duplex, so a full mod-8 host window and its received
++// counterpart never need separate buffers. A slot holds a TX AX.25 frame or a received KISS frame (type + payload).
++#define FRAME_POOL	8
++#define FRAME_BYTES	(KISS_FRAME_MAX + 1u)	// the type byte and the largest payload (an iGate line is one longer)
  
  typedef struct {
- 	uint16_t len;
-@@ -63,10 +66,22 @@ typedef struct {
+-	uint16_t len;
+-	uint8_t kind;
+-	uint8_t tries;
+-	uint8_t data[AX25_FRAME_MAX];
+-} qframe_t;
++	uint16_t len;			// TX: AX.25 length; RX: KISS type and payload length
++	uint8_t kind;			// TX K_* kind
++	uint8_t tries;			// TX retries
++	uint8_t data[FRAME_BYTES];
++} frame_t;
+ #endif
+ 
+ typedef struct {
+@@ -47,8 +46,13 @@ typedef struct {
+ 	ax25_addr_t me;
+ 	bool me_ok;
+ 	uint8_t block;
+-	qframe_t q[QUEUE_LEN];
+-	uint8_t qn;
++	frame_t pool[FRAME_POOL];
++	uint8_t pool_used;		// one bit per slot in use
++	uint8_t txq[FRAME_POOL], tx_head, tx_tail, tx_count;
++	uint8_t rxq[FRAME_POOL], rx_head, rx_tail, rx_count;
++	uint8_t out_slot;		// RX slot being drained, 0xFF = none
++	uint16_t out_pos;		// 0 opening FEND, then type/data, then closing FEND
++	uint8_t out_esc;		// a pending TFEND/TFESC, 0 = none
+ 	uint8_t taken;		// frames in the transmission under way
+ 	uint32_t rf_next_ms;	// no transmission before
+ 	uint8_t tones[TONES_BYTES];
+@@ -63,10 +67,13 @@ typedef struct {
  		bool want_ack;
  	} out;
  	uint16_t msg_seq;
@@ -514,15 +730,6 @@ index 67bc56c..c4b388e 100644
 -	uint16_t r_head, r_len;
 -	uint8_t host_tokens;
 -	uint32_t host_refill_ms;
-+	// The host's receive queue: whole KISS frames, encoded only as they leave (a burst of eight is not truncated by
-+	// escape expansion). enc is the one frame being drained.
-+	struct {
-+		uint16_t len;			// type byte and payload
-+		uint8_t data[RX_SLOT_BYTES];
-+	} rq[RX_QUEUE_LEN];
-+	uint8_t rq_head, rq_count;
-+	uint8_t enc[RX_WIRE_BYTES];
-+	uint16_t enc_len, enc_pos;
 +	// The transparent KISS TNC's modem parameters (Tools > KISS on USB). Defaults match the APRS CSMA scheme; the
 +	// host sets them with KISS TXDELAY / PERSIST / SLOTTIME / TXTAIL.
 +	uint8_t tnc_txdelay;		// 10 ms units
@@ -1135,7 +1342,7 @@ index 4b18926..fab1834 100644
  
 diff --git a/docs/spec/kiss-tnc.md b/docs/spec/kiss-tnc.md
 new file mode 100644
-index 0000000..e535761
+index 0000000..ca46acb
 --- /dev/null
 +++ b/docs/spec/kiss-tnc.md
 @@ -0,0 +1,88 @@
@@ -1196,9 +1403,9 @@ index 0000000..e535761
 +4. A host frame is not retransmitted by the radio after a failure; KISS has no acknowledgement. The host's AX.25
 +   layer owns retries.
 +
-+The transmit queue holds 8 frames, so a host window or a short burst is not truncated. When the queue is full the
-+frame is dropped and `host_dropped` rises. The receive queue also holds 8 whole frames; each is encoded as it leaves,
-+so escape expansion never costs a slot.
++One 8-slot pool is shared by transmit and receive, as the link is half duplex: a full mod-8 host window and its
++received counterpart never need separate buffers. When the pool is full the new frame is dropped and `host_dropped`
++rises. Received frames are encoded as they leave, so escape expansion never costs a slot.
 +
 +## 4. Receive
 +
