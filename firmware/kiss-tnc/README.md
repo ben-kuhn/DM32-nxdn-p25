@@ -3,9 +3,9 @@
 Raw application image for the **Baofeng DM-32UV**, built from the fork's `main` plus the
 transparent KISS TNC work.
 
-- Source: `b542d6a4` (upstream DM32 `785576e` plus the `integration/current` series)
-- Image: `rfoundry_dm32.bin`, 802,016 bytes
-- SHA-256: `244f764cae2b54a664369a9e7738ef9424460eb3960fc36c9f90e781a67cebf7`
+- Source: `85f65281` (upstream DM32 `785576e` plus the `integration/current` series)
+- Image: `rfoundry_dm32.bin`, 802,160 bytes
+- SHA-256: `7917a4b14283b2dc9bd490addd3a6580c831e354986882d11831540850a5c333`
 - Build: Full mode set with **DMR repeater roaming enabled**. Only wireless
   Zone/Channel Share is disabled to fit RAM. M17, P25, NXDN, YSF, D-STAR,
   APRS, roaming and KISS are present.
