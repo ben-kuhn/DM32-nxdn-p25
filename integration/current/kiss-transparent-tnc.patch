@@ -795,10 +795,10 @@ index 0e54f1b..c12fa47 100644
  void kiss_tcp_frame(const uint8_t *f, size_t n);	// one frame (type byte first) to the client, KISS encoded
  void kiss_tcp_view(dl_text_t *t);
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
-index 4f7684b..86c4780 100644
+index 77f08f4..1c26ada 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
-@@ -6278,15 +6278,15 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+@@ -6288,15 +6288,15 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
  #endif
  
  #if CONFIG_APRS_AFSK
@@ -823,7 +823,7 @@ index 4f7684b..86c4780 100644
  #define APRS_KEYUP_MS		25	// carrier up before the tones (the preamble flags follow)
  #define APRS_SEND_MAX_MS	6000u	// longer than any tone buffer (4096 symbols = 3.4 s)
  
-@@ -6302,6 +6302,10 @@ static bool aprs_can_start(const radio_sm_t *sm)
+@@ -6312,6 +6312,10 @@ static bool aprs_can_start(const radio_sm_t *sm)
  	    board.afsk->tx_start == NULL) {
  		return false;
  	}
@@ -834,7 +834,7 @@ index 4f7684b..86c4780 100644
  #if CONFIG_SCAN
  	if (scan_on(&sm->scan) && !dual_running(sm)) {
  		return false;
-@@ -6418,8 +6422,14 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
+@@ -6428,8 +6432,14 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
  	sm->aprs_phase = APRS_RF_LISTEN;
  	sm->aprs_ms = now_ms;
  	sm->aprs_listen_ms = now_ms;
@@ -850,7 +850,7 @@ index 4f7684b..86c4780 100644
  	outputs(sm);
  	changed(sm);
  }
-@@ -6434,15 +6444,24 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -6444,15 +6454,24 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  			aprs_rf_end(sm, APRS_RF_BUSY, now_ms);
  			return;
  		}
@@ -879,7 +879,7 @@ index 4f7684b..86c4780 100644
  			return;		// clear, but not our turn this slot
  		}
  		sm->aprs_phase = APRS_RF_KEYUP;		// before tx(): aprs_rf_end unkeys from here on
-@@ -6454,10 +6473,15 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -6464,10 +6483,15 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		sm->view.aprs_tx = true;
  		outputs(sm);
  		changed(sm);
@@ -900,10 +900,10 @@ index 4f7684b..86c4780 100644
  		}
  		break;
 diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
-index c63f29b..28e1001 100644
+index d0ac7b0..2e3adac 100644
 --- a/core/radio/radio_sm.h
 +++ b/core/radio/radio_sm.h
-@@ -648,6 +648,7 @@ typedef struct {
+@@ -649,6 +649,7 @@ typedef struct {
  	uint8_t aprs_phase;		// APRS_RF_* in radio_sm.c, 0 = not on the APRS frequency
  	uint32_t aprs_ms;		// start of the current phase (LISTEN: of the current slot)
  	uint32_t aprs_listen_ms;	// start of the wait for a clear channel
@@ -912,10 +912,10 @@ index c63f29b..28e1001 100644
  	aprs_rf_job_t aprs_job;
  #endif
 diff --git a/core/settings/settings.h b/core/settings/settings.h
-index f3f3179..931cd90 100644
+index 2381bc0..a93ed85 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
-@@ -425,6 +425,16 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -427,6 +427,16 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_NET_TFTP_NO_WRITE	0x01u	// TFTP refuses codeplug writes (0: allowed, as the CPS over USB; docs/spec/tftp.md)
  #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
  #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
@@ -932,7 +932,7 @@ index f3f3179..931cd90 100644
  // settings_t.rs_flags
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
-@@ -469,7 +479,6 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -471,7 +481,6 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_APRS_COMPRESSED	0x04u
  #define SETTINGS_APRS_AFTER_PTT		0x08u
  #define SETTINGS_APRS_BOOT		0x10u	// beacon on the first position after power-up
@@ -1033,10 +1033,10 @@ index 57d1c06..fd3c77b 100644
  };
  #define PLACES_N	((uint8_t)(sizeof places / sizeof places[0]))
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 17af0c6..f911a20 100644
+index d02250e..56177a1 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -7421,12 +7421,72 @@ static bool mixed_rx_start(void)
+@@ -7440,12 +7440,72 @@ static bool mixed_rx_start(void)
  }
  #endif
  
@@ -1110,7 +1110,7 @@ index 17af0c6..f911a20 100644
  
  // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
  #if CONFIG_SCAN && CONFIG_UI_SETTINGS
-@@ -7437,6 +7497,8 @@ static void zone_scan_open(void);
+@@ -7456,6 +7516,8 @@ static void zone_scan_open(void);
  // input instead, is left out where the radio measures neither)
  static bool tool_shown(uint16_t i)
  {
@@ -1119,7 +1119,7 @@ index 17af0c6..f911a20 100644
  	if (i == T_SATELLITE)
  		return CONFIG_SATELLITE_TLE;
  	if (i == T_HOTSPOT || i == T_USB_NET || i == T_SFR)
-@@ -7527,6 +7589,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
+@@ -7546,6 +7608,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
  #endif
  #if CONFIG_SATELLITE_TLE
  		[T_SATELLITE] = TRN(SATELLITE_2, "Satellite"),
@@ -1129,7 +1129,7 @@ index 17af0c6..f911a20 100644
  #endif
  	};
  	uint16_t i = tools_row(row);
-@@ -7606,6 +7671,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
+@@ -7625,6 +7690,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
  		it->flags |= UI_ITEM_DIM;
  #endif
  		break;
@@ -1139,7 +1139,7 @@ index 17af0c6..f911a20 100644
  	case T_APRS:
  		if (!CONFIG_APRS)
  			it->flags |= UI_ITEM_DIM;
-@@ -7707,6 +7775,7 @@ static void tools_select(uint16_t row, bool hold)
+@@ -7726,6 +7794,7 @@ static void tools_select(uint16_t row, bool hold)
  	case T_DIAG: ui_push(SCR_DIAG, 0); break;
  	case T_ROAM: ui_push(SCR_ROAM, 0); break;
  	case T_APRS: ui_push(SCR_APRS, 0); break;
@@ -1147,7 +1147,7 @@ index 17af0c6..f911a20 100644
  	case T_ZONE_OFFER: ui_push(SCR_OFFER, 0); break;
  #if CONFIG_SATELLITE_TLE
  	case T_SATELLITE: ui_push(SCR_SATELLITE_PASSES, 0); break;
-@@ -10125,7 +10194,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+@@ -10156,7 +10225,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  	[SCR_PICKER] = &picker_screen, [SCR_INFO] = &info_screen, [SCR_CONFIRM] = &confirm_screen,
  	[SCR_DIAG] = &diag_screen, [SCR_EMERGENCY] = &emergency_screen, [SCR_SCAN] = &scan_screen,
  	[SCR_ROAM] = &roam_screen, [SCR_APRS] = &ui_aprs_screen, [SCR_APRS_HEARD] = &ui_aprs_heard_screen,
@@ -1170,23 +1170,23 @@ index df11d7a..3060cc2 100644
  	SCR_CHANNELS, SCR_CHANNEL,	// every codeplug channel by number; one channel's settings (arg = its number)
  	SCR_CRASH,			// the crash log's record (arg 1: the prompt after the restart; CONFIG_CRASH_SCREEN)
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index ccb0008..3b5fcbc 100644
+index b2ba209..47fd52e 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
-@@ -503,6 +503,8 @@ typedef enum {
- 	UI_SET_DMR_ROGER,	// local Motorola-style PTT release tone
- 	UI_SET_FM_ROGER_MDC_ID,
+@@ -505,6 +505,8 @@ typedef enum {
  	UI_SET_SCAN_CHANNEL_NUMBER,
+ 	UI_SET_FM_MDC_WHEN,
+ 	UI_SET_VOX_LEVEL, UI_SET_VOX_TAIL_MS,
 +	// Tools > KISS on USB: the transparent 1200 baud AFSK TNC on the host port (settings_t.net_flags)
 +	UI_SET_KISS_TNC,
  	UI_SET_COUNT
  } ui_setting_t;
  
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index 4d43aaf..aebf39d 100644
+index b3f277e..c0730b4 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -299,6 +299,9 @@ int32_t ui_svc_setting_get(uint8_t id)
+@@ -307,6 +307,9 @@ int32_t ui_svc_setting_get(uint8_t id)
  	case UI_SET_SCAN_CHANNEL_NUMBER:
  		settings_read(&st);
  		return !(st.home_flags & SETTINGS_HOME_NO_SCAN_NUMBER);
@@ -1196,7 +1196,7 @@ index 4d43aaf..aebf39d 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -564,6 +567,12 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -580,6 +583,12 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  					   st->home_flags | SETTINGS_HOME_NO_SCAN_NUMBER);
  		settings_end(hal_millis());
  		return true;
@@ -1210,10 +1210,10 @@ index 4d43aaf..aebf39d 100644
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
 diff --git a/docs/feature-matrix.md b/docs/feature-matrix.md
-index 55707ca..b16efb3 100644
+index b77b865..1bf0ff4 100644
 --- a/docs/feature-matrix.md
 +++ b/docs/feature-matrix.md
-@@ -370,8 +370,8 @@ clock`; ? = not known yet). No driver reads the clock yet ([radio-features.md](s
+@@ -371,8 +371,8 @@ clock`; ? = not known yet). No driver reads the clock yet ([radio-features.md](s
  | Single frequency repeater: MMDVM SFR, and the standalone SFR (experimental) | `SFR` | 6,884 | — | MD-380: HR_C5000 lacks what the SFR glue uses |
  | Experimental: SFR user receive "dual-path RX": a voice frame whose FEC failed comes from the other copy | `SFR_DUALPATH_RX` | 696 | — | Needs `SFR`. DM-1701 figure with LTO (2026-10-22) |
  | Experimental: standalone SFR repeater's periodic CW ID (callsign in Morse, FM) | `SFR_CWID` | 900 | — | Needs `SFR`. DM-1701 figure with LTO (2026-10-22) |
@@ -1605,7 +1605,7 @@ index db34fa3..166bddb 100644
  15. [USB network mode](15-usb-network.md): IP over DMR, the status page, rig control, KISS, TFTP, SNMP, control station
  16. [Battery and power](16-battery-and-power.md)
 diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
-index 1a9a521..abeb6ff 100644
+index 82b9aaf..b91bf28 100644
 --- a/tests/host/aprsRadioTest.c
 +++ b/tests/host/aprsRadioTest.c
 @@ -455,19 +455,24 @@ static void configure(uint16_t interval_s, bool smart)
@@ -1754,10 +1754,10 @@ index 1a9a521..abeb6ff 100644
  	host_out_has("");
  	CHECK(aprs_send_now());
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index 3fd601b..e7ae720 100644
+index 3f9fac4..90ba794 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
-@@ -2912,6 +2912,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
+@@ -2934,6 +2934,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  	hotspot_on = rx_on = usb_net = usb_up = false;
  	board.netif = &sim_netif;
  	aprs_sim_reset();
@@ -1765,7 +1765,7 @@ index 3fd601b..e7ae720 100644
  #if CONFIG_DMR_TRUNK
  	t3_tagged = false;
  	memset(&view.t3, 0, sizeof view.t3);
-@@ -3368,7 +3369,7 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -3392,7 +3393,7 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "pos_lat") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LAT));
  	else if (strcmp(key, "pos_lon") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LON));
  	else if (strcmp(key, "pos_dmrgps") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_DMR_CALLS));
@@ -1775,7 +1775,7 @@ index 3fd601b..e7ae720 100644
  	else if (strcmp(key, "roam") == 0) snprintf(got, sizeof got, "%u", view.roam.state);	// RROAM_STATE_*
  	else if (strcmp(key, "roamzone") == 0) snprintf(got, sizeof got, "%u", view.roam.zone_on);
 diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
-index c4f3de2..529724c 100644
+index d534f7e..4d218a3 100644
 --- a/tests/host/uiFlowTest.c
 +++ b/tests/host/uiFlowTest.c
 @@ -31,9 +31,9 @@
@@ -1790,7 +1790,7 @@ index c4f3de2..529724c 100644
  #endif
  
  static int fails, flows_run;
-@@ -249,11 +249,11 @@ static const flow_t flows[] = {
+@@ -256,11 +256,11 @@ static const flow_t flows[] = {
  	{ "Tools omits Hotspot, USB network and Single-freq repeater", "", "ok 6",
  	  "screen=tools hides=Hotspot hides=USB_network hides=Single-freq_repeater", 2, false },
  #if CONFIG_RSSI_GRAPH
@@ -1806,7 +1806,7 @@ index c4f3de2..529724c 100644
  #endif
  	{ "Tools shortcut 3 is reserved", "ok 6", "3", "screen=tools toast=No_item", 1, false },
  	{ "Tools shortcut 4 is reserved", "ok 6", "4", "screen=tools toast=No_item usbnet=0", 1, false },
-@@ -313,7 +313,7 @@ static const flow_t flows[] = {
+@@ -320,7 +320,7 @@ static const flow_t flows[] = {
  	{ "DMR encrypted RX without a usable cipher warns", "cipher:ready", "rx:9991234,201,e", "nomarkbefore=Joe shows=Encrypted:", 0, false },
  	{ "DMR clear RX ignores the transmit key", "cipher:ready", "rx:9991234,201,g", "nomarkbefore=Joe hides=Encrypted:", 0, false },
  #if CONFIG_TONE_SCAN
@@ -1815,7 +1815,7 @@ index c4f3de2..529724c 100644
  	{ "11 tone search shows the detected DCS code", "down tone-search " TOOLS_LAST_EXISTING " ok", "down ok",
  	  "screen=tonescan shows=D023I", 2, false },
  #endif
-@@ -329,12 +329,12 @@ static const flow_t flows[] = {
+@@ -336,12 +336,12 @@ static const flow_t flows[] = {
  	{ "11 extended RX On choice survives restart", "extended-bands " TOOLS_LAST_EXISTING " ok ok reboot " TOOLS_LAST_EXISTING, "",
  	  "screen=tools shows=RX_past_bands shows=On", 7, false },
  	{ "11 zone scan speed opens from Tools", "", TOOLS_LAST_EXISTING " ok",
@@ -1831,7 +1831,7 @@ index c4f3de2..529724c 100644
  #if CONFIG_VFO && CONFIG_SCAN
  	{ "11 VFO scan low uses the tuned frequency", "ok 4 up ok " TOOLS_LAST_EXISTING " up", "ok",
  	  "screen=tools focus=Scan_low shows=146.520", 1, false },
-@@ -1130,7 +1130,8 @@ static const flow_t flows[] = {
+@@ -1153,7 +1153,8 @@ static const flow_t flows[] = {
  	{ "G GPS clock page", "ok 6 2", "up", "shows=2026-11-23", 1, false },
  	{ "G GPS grid page", "ok 6 2", "4", "shows=FN42li", 1, false },
  	{ "G GPS pages wrap", "ok 6 2", "up down", "shows=Status", 2, false },
