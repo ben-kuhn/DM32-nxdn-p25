@@ -3,13 +3,16 @@
 Raw application image for the **Baofeng DM-32UV**, built from the fork's `main` plus the
 transparent KISS TNC work.
 
-- Source: `cf45594f` (RadioFoundry `e89121e9` + the `integration/current` patch series)
-- Image: `rfoundry_dm32.bin`, 820,584 bytes
-- SHA-256: `766f64bcdbe5021060b551917e7183a411bfdf19ba243e4caa5119b30042cdff`
+- Source: `ba53946f` (upstream DM32 `785576e` plus the `integration/current` series)
+- Image: `rfoundry_dm32.bin`, 801,860 bytes
+- SHA-256: `dc2e43cb3429c58728c0ece7369b9541d34af676c5e434721d360a6a45c4a25d`
 - Build: Full mode set with **DMR repeater roaming enabled**. Only wireless
   Zone/Channel Share is disabled to fit RAM. M17, P25, NXDN, YSF, D-STAR,
   APRS, roaming and KISS are present.
-- RAM: 207,456 / 211,456 bytes (4,000 bytes free); every task stack check passed
+- Includes upstream **M17 fixed-point Codec 2 receive** (`m17-fixed-rx.patch`),
+  NXDN48 hotspot fixes, NXDN RAN-only/VOX/talkaround, P25/NXDN Home name
+  fixes, Tier III RX validation and radio-wide MDC-1200 PTT ID.
+- RAM: 207,384 / 211,456 bytes (4,072 bytes free); every task stack check passed
 - KISS TX and RX share one 8-slot pool (the link is half duplex).
 - The AMBE codec is **not** included. The flasher takes it from your own radio.
 
