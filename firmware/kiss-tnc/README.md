@@ -3,11 +3,13 @@
 Raw application image for the **Baofeng DM-32UV**, built from the fork's `main` plus the
 transparent KISS TNC work.
 
-- Source: `be41e1dc` (RadioFoundry `e89121e9` + the `integration/current` patch series)
-- Image: `rfoundry_dm32.bin`, 820,460 bytes
-- SHA-256: `f9b244c1d9b57dc486175ccd8c19c70dad2ed9b35bd2ee8ce4c259a53c42cca5`
-- Build: Full mode set; **wireless zone/channel sharing disabled** to fit RAM
-- RAM: 210,840 / 211,456 bytes (616 bytes free); every task stack check passed
+- Source: `cf45594f` (RadioFoundry `e89121e9` + the `integration/current` patch series)
+- Image: `rfoundry_dm32.bin`, 824,644 bytes
+- SHA-256: `922ace14ae6c24b39c7fe5ab07cfbc62b1e8b602a6a4c859012c70fe01af7eeb`
+- Build: Full mode set; **only DMR repeater roaming is disabled** to fit RAM.
+  M17, P25, NXDN, YSF, D-STAR, APRS, Zone Share and KISS are present.
+- RAM: 209,912 / 211,456 bytes (1,544 bytes free); every task stack check passed
+- KISS TX and RX share one 8-slot pool (the link is half duplex).
 - The AMBE codec is **not** included. The flasher takes it from your own radio.
 
 ## Flash
@@ -33,5 +35,6 @@ transparent KISS TNC work.
 
 ## If something is wrong
 
-The image is tight on RAM. If the radio boots but a task fails under load, tell me and I
-will replace the separate TX/RX queues with a shared 8-slot pool to recover headroom.
+DMR repeater roaming is the one feature left out to make the shared KISS pool and Zone
+Share fit. If you need roaming instead, tell me and we can trade it for a different
+optional feature without dropping a mode.
