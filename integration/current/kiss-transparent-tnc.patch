@@ -21,6 +21,19 @@ index 3c0a8a8..8b2b26d 100644
  | Signaling | call alert, radio check and emergency, each in the Motorola and ETSI forms; talker alias in all four ETSI formats | DTMF and 5-tone on FM |
  | Privacy and encryption | Motorola Basic Privacy, Anytone 16-bit Basic Privacy | ARC4 and AES-256 per the DMR Association interoperability profiles |
  | Programming | The Codeplug Editor on the web site: every RadioFoundry radio over USB or the programming cable, CSV and qdmr YAML import and export, DMR ID database and contacts from RadioID.net. qdmr, over its open-firmware codeplug protocol | an open, published native codeplug format with its own qdmr driver |
+diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
+index 3568ccb..3853873 100644
+--- a/boards/dm32/config.mk
++++ b/boards/dm32/config.mk
+@@ -11,6 +11,8 @@ CONFIG_DSTAR ?= y
+ CONFIG_FONT_XL ?= y
+ CONFIG_UI_KAWAII ?= y
+ CONFIG_DMR_REPLAY ?= $(CONFIG_DMR)
++# Smaller data TX queue: 1536 still holds a whole four-fragment Zone Share record (1504) with 32 bytes spare
++CONFIG_DMR_AIR_QUEUE_BYTES ?= 1536
+ # The default image omits the single-frequency repeater to save main RAM.
+ CONFIG_SFR ?= n
+ CONFIG_FONT_AA ?= y
 diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
 index 78b95ea..46545a5 100644
 --- a/core/aprs/aprs.c
@@ -128,7 +141,7 @@ index 78b95ea..46545a5 100644
 +#endif
 +}
 diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
-index f39d025..b31d754 100644
+index f39d025..c694e0a 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
 @@ -64,7 +64,7 @@ typedef struct {
@@ -164,6 +177,15 @@ index f39d025..b31d754 100644
  } aprs_rf_job_t;
  // The radio core starts it: fills job (tones stay valid until aprs_rf_done). False: nothing after all
  bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms);
+@@ -203,7 +212,7 @@ typedef struct {
+ 	uint32_t bits, frames, fcs_errors, aborts, start_fails;
+ } aprs_rx_stats_t;
+ void aprs_rx_stats(aprs_rx_stats_t *out);
+-#define APRS_SCOPE_SAMPLES 64u
++#define APRS_SCOPE_SAMPLES 32u	// the scope screen's window; smaller for the DM32 RAM budget
+ #include "aprs/imet.h"
+ // Last iMet telemetry and the frequency on which it was received.
+ bool aprs_sonde_snapshot(imet_view_t *out, uint32_t *hz, bool *active);
 @@ -244,8 +253,10 @@ bool aprs_msg_delete(uint8_t i);
  
  // --- The host link (aprs_host.c) ---
@@ -932,7 +954,7 @@ index 615eb8d..1ae607a 100644
  }
  
 diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
-index 67bc56c..d1ddcb7 100644
+index 67bc56c..f0eb7ff 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
 @@ -15,21 +15,20 @@
@@ -942,12 +964,13 @@ index 67bc56c..d1ddcb7 100644
 +#include "aprs/kiss.h"
  
 -#define QUEUE_LEN	2		// frames waiting for the air
- #define TONES_BYTES	512		// one transmission: preamble, frames, tail (4096 symbols, 3.4 s)
+-#define TONES_BYTES	512		// one transmission: preamble, frames, tail (4096 symbols, 3.4 s)
 -#if CONFIG_APRS_RX
 -#define OUT_RING	512		// KISS bytes for the host: received frames, iGate lines
 -#else
 -#define OUT_RING	256		// only our own lines to APRS-IS
 -#endif
++#define TONES_BYTES	480		// one transmission: a max frame, 300 ms preamble and 500 ms tail
 +// One 8-slot pool for both directions: the link is half duplex, so a full mod-8 host window and its received
 +// counterpart never need separate buffers. A slot holds a TX AX.25 frame or a received KISS frame (type + payload).
 +#define FRAME_POOL	8
@@ -1001,6 +1024,15 @@ index 67bc56c..d1ddcb7 100644
  	uint32_t ident_ms;
  	uint32_t cp_serial;
  	char info[AX25_INFO_MAX + 1];	// scratch for information fields (under the lock)
+@@ -93,7 +100,7 @@ typedef struct {
+ 	bool rx_packet_seen;
+ 	uint32_t rx_packet_ms, rx_packet_last_ms;
+ #endif
+-	int16_t rxbuf[160];
++	int16_t rxbuf[32];		// audio read chunk; the demodulator handles any size
+ 	char gate[AX25_TNC2_MAX + 20];
+ #endif
+ #endif
 diff --git a/core/hostlink/hostlink.h b/core/hostlink/hostlink.h
 index ca6cd18..299865e 100644
 --- a/core/hostlink/hostlink.h
@@ -1354,7 +1386,7 @@ index 57d1c06..fd3c77b 100644
  };
  #define PLACES_N	((uint8_t)(sizeof places / sizeof places[0]))
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index d02250e..56177a1 100644
+index d02250e..2fceab5 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -7440,12 +7440,72 @@ static bool mixed_rx_start(void)
@@ -1394,7 +1426,7 @@ index d02250e..56177a1 100644
 +
 +static const char *kiss_body(void)
 +{
-+	static char t[120];
++	static char t[80];
 +	sbuf_t b;
 +	aprs_view_t v;
 +	memset(&v, 0, sizeof v);
