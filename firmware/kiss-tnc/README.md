@@ -3,19 +3,18 @@
 Raw application image for the **Baofeng DM-32UV**, built from the fork's `main` plus the
 transparent KISS TNC work.
 
-- Source: `85f65281` (upstream DM32 `785576e` plus the `integration/current` series)
-- Image: `rfoundry_dm32.bin`, 802,160 bytes
-- SHA-256: `7917a4b14283b2dc9bd490addd3a6580c831e354986882d11831540850a5c333`
-- Build: Full mode set with **DMR repeater roaming enabled**. Only wireless
-  Zone/Channel Share is disabled to fit RAM. M17, P25, NXDN, YSF, D-STAR,
-  APRS, roaming and KISS are present.
+- Source: `3d69853d` (upstream DM32 `785576e` plus the `integration/current` series)
+- Image: `rfoundry_dm32.bin`, 818,536 bytes
+- SHA-256: `655d15660f749bf8831143b5a543a15d2bedcfa696cea655c687c2be63078205`
+- Build: **Everything enabled** — M17, P25, NXDN, YSF, D-STAR, APRS,
+  DMR repeater roaming, wireless Zone/Channel Share and KISS.
 - While KISS is on, the radio's APRS side is fully suspended: no APRS RX,
   station list, messages, digipeater, iGate, sonde or APRS TX. The KISS host is
   the only consumer of received frames.
 - Includes upstream **M17 fixed-point Codec 2 receive** (`m17-fixed-rx.patch`),
   NXDN48 hotspot fixes, NXDN RAN-only/VOX/talkaround, P25/NXDN Home name
   fixes, Tier III RX validation and radio-wide MDC-1200 PTT ID.
-- RAM: 207,384 / 211,456 bytes (4,072 bytes free); every task stack check passed
+- RAM: 211,224 / 211,456 bytes (232 bytes free); every task stack check passed
 - KISS TX and RX share one 8-slot pool (the link is half duplex).
 - APRS resumes only after KISS is switched off.
 - The AMBE codec is **not** included. The flasher takes it from your own radio.
@@ -43,6 +42,6 @@ transparent KISS TNC work.
 
 ## If something is wrong
 
-Wireless Zone/Channel Share is the one feature left out so the shared KISS pool and DMR
-repeater roaming both fit. If you need it, tell me and we can trade a different optional
-feature without dropping a mode.
+The image is very tight on RAM: 232 bytes free. If the radio resets or the UI locks up
+under heavy use, tell me and we can recover headroom by reducing internal buffers
+without dropping a mode.
