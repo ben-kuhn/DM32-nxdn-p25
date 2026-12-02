@@ -1,0 +1,262 @@
+From da7a347550b3836782334b37c8388dbf9586b0ee Mon Sep 17 00:00:00 2001
+From: Frosty <frosty@example.com>
+Date: Wed, 2 Dec 2026 14:50:14 -0600
+Subject: [PATCH 3/4] UI: Tools > KISS on USB and a speaker toggle
+
+---
+ core/ui/lang/es.po       |  5 +++
+ core/ui/lang/fr.po       |  5 +++
+ core/ui/lang/it.po       |  5 +++
+ core/ui/lang/zh.po       |  5 +++
+ core/ui/ui_menus.c       | 79 +++++++++++++++++++++++++++++++++++++++-
+ core/ui/ui_nav.h         |  1 +
+ core/ui/ui_svc.h         |  3 ++
+ core/ui/ui_svc_storage.c | 13 +++++++
+ 8 files changed, 114 insertions(+), 2 deletions(-)
+
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 04f9b39..22a0407 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -962,6 +962,11 @@ msgctxt "APRS_LABEL_KISS_ON_USB"
+ msgid "KISS on USB"
+ msgstr "KISS por USB"
+ 
++#: core/ui/ui_menus.c
++msgctxt "APRS_LABEL_KISS_SPEAKER"
++msgid "Speaker"
++msgstr "Altavoz"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_STATIONS_HEARD"
+ msgid "Stations heard"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index e393bf9..7847b74 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -962,6 +962,11 @@ msgctxt "APRS_LABEL_KISS_ON_USB"
+ msgid "KISS on USB"
+ msgstr "KISS via USB"
+ 
++#: core/ui/ui_menus.c
++msgctxt "APRS_LABEL_KISS_SPEAKER"
++msgid "Speaker"
++msgstr "Haut-parleur"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_STATIONS_HEARD"
+ msgid "Stations heard"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 0da5767..fc3f14c 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -962,6 +962,11 @@ msgctxt "APRS_LABEL_KISS_ON_USB"
+ msgid "KISS on USB"
+ msgstr "KISS su USB"
+ 
++#: core/ui/ui_menus.c
++msgctxt "APRS_LABEL_KISS_SPEAKER"
++msgid "Speaker"
++msgstr "Altoparlante"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_STATIONS_HEARD"
+ msgid "Stations heard"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index cb50d4d..94221e5 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -964,6 +964,11 @@ msgctxt "APRS_LABEL_KISS_ON_USB"
+ msgid "KISS on USB"
+ msgstr "USB KISS"
+ 
++#: core/ui/ui_menus.c
++msgctxt "APRS_LABEL_KISS_SPEAKER"
++msgid "Speaker"
++msgstr "扬声器"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ROW_STATIONS_HEARD"
+ msgid "Stations heard"
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 34df819..15e91da 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -6404,11 +6404,76 @@ void ui_crash_tick(uint32_t now_ms)
+ }
+ #endif
+ 
++
++// ======================= KISS TNC =======================
++
++// Tools > KISS on USB: the transparent TNC's switch and counters. The host owns AX.25; this screen only shows what
++// the modem has done.
++static uint16_t kiss_count(void) { return 2; }
++
++static void kiss_item(uint16_t i, ui_item_t *it)
++{
++	if (i > 1) {
++		return;
++	}
++	item_num(it, (uint16_t)(i + 1));
++	sbuf_t b;
++	sb_init(&b, it->value, sizeof it->value);
++	if (i == 0) {
++		str_copy(it->label, sizeof it->label, TR(APRS_LABEL_KISS_ON_USB, "KISS on USB"));
++		sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++	} else {
++		str_copy(it->label, sizeof it->label, TR(APRS_LABEL_KISS_SPEAKER, "Speaker"));
++		sb_str(&b, ui_svc_setting_get(UI_SET_KISS_SPK) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++	}
++}
++
++static void kiss_select(uint16_t i, bool hold)
++{
++	(void)hold;
++	ui_setting_t id = i == 0 ? UI_SET_KISS_TNC : UI_SET_KISS_SPK;
++	int32_t on = !ui_svc_setting_get(id);
++	if (ui_svc_setting_set(id, on)) {
++		ui_svc_apply(id, on);
++		ui_dirty();
++	} else {
++		ui_toast(TR(TOAST_SAVE_FAILED, "Couldn't save: try again"));
++	}
++}
++
++static const char *kiss_body(void)
++{
++	static char t[80];
++	sbuf_t b;
++	aprs_view_t v;
++	memset(&v, 0, sizeof v);
++	ui_svc_aprs_view(&v);
++	sb_init(&b, t, sizeof t);
++	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++	sb_chr(&b, ' ');
++	sb_freq(&b, ui_view()->ch.rx_hz);
++	sb_chr(&b, '\n');
++	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
++	sb_chr(&b, ' ');
++	sb_u32(&b, v.host_out, 1);
++	sb_str(&b, "  ");
++	sb_str(&b, tr(TRX(CHAN_LABEL_TX, "TX")));
++	sb_chr(&b, ' ');
++	sb_u32(&b, v.host_in, 1);
++	return t;
++}
++
++static const ui_scr_def_t kiss_screen = {
++	.name = "kiss", .flags = SF_LIST | SF_FIELD, .prefix = TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"),
++	.hint = TRN(HINT_BACK, "Back"), .count = kiss_count, .item = kiss_item, .select = kiss_select,
++	.body = kiss_body,
++};
++
+ // ======================= Tools =======================
+ 
+ // Every tool keeps its number on every radio and build, so a key path (OK 6 7: Diagnostics; tests/hil/test_ui.py and the
+ // user guide) is the same everywhere. A build without diagnostics skips 7, and one without satellite skips 9.
+-enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_SATELLITE, T_ZONE_OFFER, T_COUNT };
++enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_SATELLITE, T_ZONE_OFFER, T_KISS, T_COUNT };
+ 
+ // A tool this build doesn't have is left out of the list
+ static bool tool_shown(uint16_t i)
+@@ -6463,7 +6528,8 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ 	static const tr_id_t names[] = { TRN(WORD_SCAN, "Scan"), TRN(TITLE_POSITION, "Position"), TRN(TITLE_HOTSPOT, "Hotspot"),
+ 					 TRN(TOOLS_ROW_USB_NETWORK, "USB network"), TRN(TOOLS_ROW_SFR, "Single-freq repeater"),
+ 					 TRN(TITLE_ROAMING, "Roaming"), TRN(TITLE_DIAGNOSTICS, "Diagnostics"), TRX(WORD_APRS, "APRS"),
+-					 TRN(SATELLITE_2, "Satellite"), TRN(TOOLS_ROW_SHARES_RECEIVED, "Zones/Chs Received") };
++					 TRN(SATELLITE_2, "Satellite"), TRN(TOOLS_ROW_SHARES_RECEIVED, "Zones/Chs Received"),
++					 TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB") };
+ 	uint16_t i = tools_row(row);
+ 	if (i >= T_COUNT)
+ 		return;
+@@ -6517,6 +6583,13 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ 		if (!CONFIG_APRS)
+ 			it->flags |= UI_ITEM_DIM;
+ 		break;
++	case T_KISS:
++		if (!CONFIG_APRS_AFSK || !CONFIG_KISS_TNC) {
++			it->flags |= UI_ITEM_DIM;
++		} else {
++			sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++		}
++		break;
+ #if CONFIG_ZONE_SHARE
+ 	case T_ZONE_OFFER: {
+ 		ui_zone_offer_t o;
+@@ -6552,6 +6625,7 @@ static void tools_select(uint16_t row, bool hold)
+ 	case T_DIAG: ui_push(SCR_DIAG, 0); break;
+ 	case T_ROAM: ui_push(SCR_ROAM, 0); break;
+ 	case T_APRS: ui_push(SCR_APRS, 0); break;
++	case T_KISS: ui_push(SCR_KISS, 0); break;
+ 	case T_ZONE_OFFER: ui_push(SCR_OFFER, 0); break;
+ 	case T_SATELLITE: ui_push(SCR_SATELLITE_PASSES, 0); break;
+ 	default: break;
+@@ -8254,6 +8328,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
+ 	[SCR_DIAG] = &diag_screen, [SCR_EMERGENCY] = &emergency_screen, [SCR_SCAN] = &scan_screen,
+ 	[SCR_ROAM] = &roam_screen, [SCR_APRS] = &ui_aprs_screen, [SCR_APRS_HEARD] = &ui_aprs_heard_screen,
+ 	[SCR_APRS_STATION] = &ui_aprs_station_screen,
++	[SCR_KISS] = &kiss_screen,
+ 	[SCR_ABOUT] = &about_screen,
+ #if CONFIG_POSITION
+ 	[SCR_FIXED_POS] = &ui_fixed_pos_screen,
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+index e4c764e..8dcfdcd 100644
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -45,6 +45,7 @@ typedef enum {
+ 	SCR_SATELLITE_PASSES,		// Tools > Satellite: predict and select the next installed-TLE passes
+ 	SCR_SATELLITE,			// selected satellite: live pass details and tracking controls
+ 	SCR_SATELLITE_TEXT,		// one 69-character TLE line
++	SCR_KISS,			// Tools > KISS on USB: the transparent TNC's switch and counters
+ 	SCR_SIG_CHAIN,			// Settings > Signaling tones: one event's five steps (arg = sig_event_t)
+ #if CONFIG_BACKLIGHT_TEST
+ 	SCR_BL_TEST,			// Settings > Advanced > Backlight tests
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 23cadda..982aefc 100644
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -462,6 +462,9 @@ typedef enum {
+ 	// One step of a chain, set whole (its frequency and length in one write of the settings area): the value is
+ 	// UI_SIG_STEP(event, step, Hz, ms). Write only
+ 	UI_SET_SIG_STEP,
++	// Tools > KISS on USB: the transparent 1200 baud AFSK TNC (settings_t.net_flags)
++	UI_SET_KISS_TNC,
++	UI_SET_KISS_SPK,	// KISS: the speaker stays on while the TNC owns the receiver
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index 8eb4f1a..aa0e3c1 100644
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -338,6 +338,10 @@ static __attribute__((noinline)) int32_t setting_get_flash(uint8_t id)
+ 	}
+ 	case UI_SET_TFTP_WRITE:
+ 		return (SETTINGS_FIELD(net_flags) & SETTINGS_NET_TFTP_NO_WRITE) == 0;
++	case UI_SET_KISS_TNC:
++		return (SETTINGS_FIELD(net_flags) & SETTINGS_NET_KISS_TNC) != 0;
++	case UI_SET_KISS_SPK:
++		return (SETTINGS_FIELD(net_flags) & SETTINGS_NET_KISS_SPK) != 0;
+ #if CONFIG_ZONE_SHARE
+ 	case UI_SET_ZONE_OFFERS:
+ 		return settings_zs_accept_of(SETTINGS_FIELD(zs_offers));
+@@ -718,6 +722,15 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+ 		hostlink_settings_changed();
+ 		return true;
+ #endif
++	case UI_SET_KISS_TNC:
++	case UI_SET_KISS_SPK: {
++		uint8_t bit = id == UI_SET_KISS_TNC ? SETTINGS_NET_KISS_TNC : SETTINGS_NET_KISS_SPK;
++		st = settings_begin();
++		st->net_flags = (uint8_t)(value != 0 ? (st->net_flags | bit) : (st->net_flags & ~bit));
++		settings_end(hal_millis());
++		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
++		return true;
++	}
+ 	case UI_SET_VFO_STEP:
+ 		return true;	// ui_svc_apply hands it to the radio core, which saves it
+ #if CONFIG_DUAL_WATCH
+-- 
+2.54.0
+

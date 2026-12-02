@@ -1,0 +1,183 @@
+From 2a497e9b3f76eea79e625a70baad829b4ebdd6ae Mon Sep 17 00:00:00 2001
+From: Frosty <frosty@example.com>
+Date: Wed, 2 Dec 2026 14:50:14 -0600
+Subject: [PATCH 2/4] Radio: key the transparent KISS TNC on the current
+ channel
+
+---
+ core/radio/radio.h    |  3 ++
+ core/radio/radio_sm.c | 65 +++++++++++++++++++++++++++++++++++--------
+ core/radio/radio_sm.h |  1 +
+ 3 files changed, 58 insertions(+), 11 deletions(-)
+
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+index a7fcf18..5c553a6 100644
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -135,6 +135,9 @@ typedef struct {
+ 	uint8_t sfr_cwid;	// our SFR repeater's CW ID interval: 0 off, 1 5 min, 2 10, 3 15, 4 30 (CONFIG_SFR_CWID)
+ 	// Broadcast FM (CONFIG_BCAST_FM)
+ 	uint8_t bcast_step;	// the VFO's automatic step there: RADIO_BCAST_STEP_200_ODD or RADIO_BCAST_STEP_100
++	// The transparent KISS TNC (Tools > KISS on USB; settings_t.net_flags)
++	bool kiss;		// the host owns the AX.25 link on the current FM channel
++	bool kiss_speaker;	// the speaker follows the channel while the TNC is on (monitor by ear)
+ } radio_settings_t;
+ 
+ // radio_settings_t.bcast_step: 200 kHz between the odd tenths (88.1, 88.3 MHz: the broadcast channels of the
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 9db5a4d..4055a0e 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -752,6 +752,10 @@ static void outputs(radio_sm_t *sm)
+ 	bool fm = sm->view.ch.mode == RADIO_MODE_FM && !sm->hotspot && !parked(&sm->view.ch);
+ 	bool open = !tx && fm && (sm->view.monitor || sm->view.state == RS_RX || (sm->view.state == RS_TX_DENIED && sm->deny_rx));
+ 	bool green = open;
++	if (sm->set.kiss) {
++		// with no squelch, show a real carrier by the noise reading rather than a permanently lit LED
++		green = !tx && fm && sm->view.noise < radio_sm_squelch_open_below(RADIO_SQUELCH_DEFAULT);
++	}
+ #if CONFIG_P25
+ 	if (sm->view.ch.mode == RADIO_MODE_P25 && !tx && sm->view.state == RS_RX &&
+ 	    (sm->view.p25.flags & RADIO_P25_PLAYED) != 0) {
+@@ -799,6 +803,9 @@ static void outputs(radio_sm_t *sm)
+ 	}
+ #endif
+ 	bool spk = open && !bcast;
++	if (sm->set.kiss && !sm->set.kiss_speaker) {
++		spk = false;
++	}
+ 	bool muted = false;
+ #if CONFIG_APRS_RX
+ 	// APRS > Mute APRS audio: on the APRS frequency the speaker stays silent, the LED and the decoder go on. Monitor
+@@ -5921,6 +5928,7 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+ // Any user action (PTT, a request) cuts it short and the engine tries again later.
+ 
+ #define APRS_SETTLE_MS		50	// the receiver settles on the APRS frequency before the first carrier check
++#define APRS_TNC_HOLD_MS	500u	// KISS: quiet channel after a carrier before keying (the Quansheng BBS finding)
+ #define APRS_SLOT_MS		100	// CSMA slot time
+ #define APRS_PERSIST		63	// p = (63 + 1) / 256 per clear slot
+ #define APRS_KEYUP_MS		25	// carrier up before the tones (the preamble flags follow)
+@@ -5928,11 +5936,17 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+ 
+ static bool aprs_can_start(const radio_sm_t *sm)
+ {
+-	if (sm->aprs_phase != APRS_RF_OFF || sm->ptt || sm->hotspot || (sm->view.state != RS_IDLE && !(sm->view.state == RS_RX && bcast_listening(sm))) ||
++	if (sm->aprs_phase != APRS_RF_OFF || sm->ptt || sm->hotspot ||
++	    (sm->view.state != RS_IDLE &&
++	     !(sm->view.state == RS_RX && (bcast_listening(sm) || sm->view.squelch == 0))) ||
+ 	    sm->view.monitor || sm->power_off_req || sm->set.tx_inhibit || sm->batt.level == BATT_CRITICAL || board.afsk == NULL ||
+ 	    board.afsk->tx_start == NULL) {
+ 		return false;
+ 	}
++	// The transparent TNC is a modem on the selected channel: only an FM channel/VFO has an AFSK path to key
++	if (aprs_host_transparent() && (sm->view.ch.mode != RADIO_MODE_FM || sm->view.am || sm->view.bcast)) {
++		return false;
++	}
+ #if CONFIG_SCAN
+ 	if (scan_on(&sm->scan) && !dual_running(sm)) {
+ 		return false;
+@@ -6006,7 +6020,15 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
+ 	sm->view.state = RS_IDLE;
+ 	sm->view.aprs_tx = false;
+ 	aprs_rf_done(r, now_ms);
+-	tune(sm, now_ms);	// the channel again (DMR set up again if it was DMR)
++	if (sm->aprs_job.kiss && sm->view.ch.mode == RADIO_MODE_FM) {
++		// A KISS transmission used the current FM channel. Restore its receiver directly: a full tune() after every
++		// frame leaves the receiver deaf through the peer's immediate ACK, which stalls connected-mode transfers.
++		board.radio->rx(sm->view.ch.rx_hz, (radio_bw_t)sm->view.ch.bw, &sm->view.ch.rx_tone);
++		outputs(sm);
++		changed(sm);
++	} else {
++		tune(sm, now_ms);	// the channel again (DMR set up again if it was DMR)
++	}
+ #if CONFIG_SCAN
+ 	if (dual_running(sm)) {
+ 		scan_tuned(&sm->scan, now_ms);
+@@ -6046,8 +6068,13 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
+ 	sm->aprs_phase = APRS_RF_LISTEN;
+ 	sm->aprs_ms = now_ms;
+ 	sm->aprs_listen_ms = now_ms;
++	sm->aprs_quiet_ms = now_ms;
+ 	sm->aprs_rand ^= now_ms;
+-	board.radio->rx(sm->aprs_job.hz, sm->aprs_job.narrow ? RADIO_BW_12K5 : RADIO_BW_25K, &none);
++	if (sm->aprs_job.kiss) {
++		board.radio->rx(sm->view.ch.rx_hz, (radio_bw_t)sm->view.ch.bw, &sm->view.ch.rx_tone);
++	} else {
++		board.radio->rx(sm->aprs_job.hz, sm->aprs_job.narrow ? RADIO_BW_12K5 : RADIO_BW_25K, &none);
++	}
+ 	outputs(sm);
+ 	changed(sm);
+ }
+@@ -6062,15 +6089,24 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+ 			aprs_rf_end(sm, APRS_RF_BUSY, now_ms);
+ 			return;
+ 		}
+-		if (now_ms - sm->aprs_ms < APRS_SETTLE_MS + APRS_SLOT_MS) {
++		uint16_t slot_ms = sm->aprs_job.slot_ms != 0 ? sm->aprs_job.slot_ms : APRS_SLOT_MS;
++		if (now_ms - sm->aprs_ms < APRS_SETTLE_MS + slot_ms) {
+ 			return;
+ 		}
+ 		sm->aprs_ms = now_ms - APRS_SETTLE_MS;	// the next check a slot later
+-		if (st->noise < radio_sm_squelch_open_below(RADIO_SQUELCH_DEFAULT)) {
+-			return;		// a carrier: wait
++		// KISS FULLDUPLEX skips the carrier check; otherwise a carrier restarts the quiet time, and a KISS job
++		// additionally waits APRS_TNC_HOLD_MS after it clears (a just-heard station's receiver needs to recover)
++		if (!sm->aprs_job.fullduplex) {
++			if (st->noise < radio_sm_squelch_open_below(RADIO_SQUELCH_DEFAULT)) {
++				sm->aprs_quiet_ms = now_ms;
++				return;		// a carrier: wait
++			}
++			if (sm->aprs_job.kiss && now_ms - sm->aprs_quiet_ms < APRS_TNC_HOLD_MS) {
++				return;
++			}
+ 		}
+ 		sm->aprs_rand = sm->aprs_rand * 1103515245u + 12345u;
+-		if ((sm->aprs_rand >> 24) > APRS_PERSIST) {
++		if ((sm->aprs_rand >> 24) > sm->aprs_job.persist) {
+ 			return;		// clear, but not our turn this slot
+ 		}
+ 		sm->aprs_phase = APRS_RF_KEYUP;		// before tx(): aprs_rf_end unkeys from here on
+@@ -6082,10 +6118,14 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+ 		sm->view.aprs_tx = true;
+ 		outputs(sm);
+ 		changed(sm);
+-		// APRS's own power level when it has one, else the radio's current one (a temporary change included), as for
+-		// PTT. The settings' default (the board's default power) ignored a lowered level
+-		if (!key_tx(sm, sm->aprs_job.hz, sm->aprs_job.narrow ? RADIO_BW_12K5 : RADIO_BW_25K,
+-				     aprs_tx_power(sm->view.power), &none)) {
++		// KISS: the current channel's TX frequency, bandwidth, power and tone (a repeater offset included). APRS: its
++		// own power level when it has one, else the radio's current one (a temporary change included), as for PTT.
++		bool kiss = sm->aprs_job.kiss;
++		uint32_t hz = kiss ? sm->view.ch.tx_hz : sm->aprs_job.hz;
++		radio_bw_t bw = kiss ? (radio_bw_t)sm->view.ch.bw : (sm->aprs_job.narrow ? RADIO_BW_12K5 : RADIO_BW_25K);
++		uint8_t power = kiss ? sm->view.power : aprs_tx_power(sm->view.power);
++		const subtone_t *tone = kiss ? &sm->view.ch.tx_tone : &none;
++		if (!key_tx(sm, hz, bw, power, tone)) {
+ 			aprs_rf_end(sm, APRS_RF_NO_KEY, now_ms);
+ 		}
+ 		break;
+@@ -8016,6 +8056,9 @@ static void settings_to_radio(const settings_t *st, radio_settings_t *s)
+ 		s->bcast_step = (uint8_t)(st->rs_bcast_step - 1u);
+ 		clamp_settings(s);
+ 	}
++	// The transparent KISS TNC: the radio task only needs the two flags (the setting is settings_t.net_flags)
++	s->kiss = settings_kiss_tnc(st);
++	s->kiss_speaker = settings_kiss_speaker(st);
+ 	s->tones_off = settings_tones_off(st) & RADIO_TONES_MASK;	// 0, all on, in a record from before it
+ #if CONFIG_SIG_TONES
+ 	for (int i = 0; i < SIG_EV_COUNT; i++) {
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+index fd8cc6f..0877aa5 100644
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -607,6 +607,7 @@ typedef struct {
+ 	uint8_t aprs_phase;		// APRS_RF_* in radio_sm.c, 0 = not on the APRS frequency
+ 	uint32_t aprs_ms;		// start of the current phase (LISTEN: of the current slot)
+ 	uint32_t aprs_listen_ms;	// start of the wait for a clear channel
++	uint32_t aprs_quiet_ms;	// the channel last showed a carrier (KISS: wait APRS_TNC_HOLD_MS after it)
+ 	uint32_t aprs_rand;		// p-persistence
+ 	aprs_rf_job_t aprs_job;
+ #endif
+-- 
+2.54.0
+

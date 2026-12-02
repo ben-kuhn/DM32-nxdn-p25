@@ -1,0 +1,409 @@
+From 12277965af3492089c98868c22ce5ec69e9eac3d Mon Sep 17 00:00:00 2001
+From: Frosty <frosty@example.com>
+Date: Wed, 2 Dec 2026 14:50:14 -0600
+Subject: [PATCH 1/4] KISS: a transparent AX.25 TNC on the current FM channel
+
+---
+ config/features.mk       | 10 ++++-
+ core/aprs/aprs.c         | 16 ++++++-
+ core/aprs/aprs.h         | 14 ++++++
+ core/aprs/aprs_ax25.c    | 95 +++++++++++++++++++++++++++++-----------
+ core/aprs/aprs_host.c    | 11 ++++-
+ core/aprs/aprs_int.h     |  9 ++++
+ core/config.h            |  4 ++
+ core/settings/settings.h | 17 +++++++
+ 8 files changed, 148 insertions(+), 28 deletions(-)
+
+diff --git a/config/features.mk b/config/features.mk
+index 0fcfd92..6832f0d 100644
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -313,6 +313,9 @@ CONFIG_APRS_DMR ?= $(if $(and $(filter y,$(CONFIG_APRS)),$(filter y,$(CONFIG_DMR
+ # APRS receive: the AFSK demodulator, station list, messages to us, digipeater (needs APRS_AFSK; useful only on boards
+ # whose board.afsk can sample received audio)
+ CONFIG_APRS_RX ?= $(CONFIG_APRS_AFSK)
++# The transparent KISS TNC (Tools > KISS on USB): a host-owned AX.25 modem on the current FM channel. A new
++# feature, so off unless asked for; it needs the AFSK receive path for the host's frames.
++CONFIG_KISS_TNC ?= n
+ # APRS iGate rules, RF <-> APRS-IS through the host helper tools/aprs_gate.py (needs APRS_RX and HOSTLINK)
+ CONFIG_APRS_IGATE ?= $(if $(and $(filter y,$(CONFIG_APRS_RX)),$(filter y,$(CONFIG_HOSTLINK))),y,n)
+ # P25 Phase 1 conventional (core/p25, docs/spec/p25.md): the one switch for everything P25 needs. It brings the air
+@@ -355,7 +358,7 @@ CONFIG_SATELLITE_TLE ?= $(if $(filter y,$(CONFIG_DEBUGLINK)),y,n)
+ 
+ FEATURES := USB_SERIAL_REQUEST FM SUBTONE DMR DMR_PRIVACY DMR_AES DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK DEBUGLINK_DMRIP CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH CJK_GLYPHS LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS SCAN DUAL_WATCH BEEP SIG_TONES FM_TX_TONES DTMF \
+-	RX_EXT VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG SUPPORT_INFO FAULT_TRACE AM_RX BCAST_FM APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY SATELLITE_TLE KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK NXDN NXDN_SCRAMBLER AIR_RAW MBE2400
++	RX_EXT VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG SUPPORT_INFO FAULT_TRACE AM_RX BCAST_FM APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE KISS_TNC GPS_SKY SATELLITE_TLE KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK NXDN NXDN_SCRAMBLER AIR_RAW MBE2400
+ 
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+ # first). Empty when it names none, which counts as a narrow panel
+@@ -556,6 +559,11 @@ ifneq ($(call feature_on,APRS_RX),)
+     $(error CONFIG_APRS_RX=y needs CONFIG_APRS_AFSK=y)
+   endif
+ endif
++ifneq ($(call feature_on,KISS_TNC),)
++  ifeq ($(call feature_on,APRS_RX),)
++    $(error CONFIG_KISS_TNC=y needs CONFIG_APRS_RX=y)
++  endif
++endif
+ ifneq ($(call feature_on,APRS_IGATE),)
+   ifeq ($(and $(call feature_on,APRS_RX),$(call feature_on,HOSTLINK)),)
+     $(error CONFIG_APRS_IGATE=y needs CONFIG_APRS_RX=y and CONFIG_HOSTLINK=y)
+diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
+index 3636393..418146f 100644
+--- a/core/aprs/aprs.c
++++ b/core/aprs/aprs.c
+@@ -40,11 +40,20 @@ void aprs_cfg_default(aprs_cfg_t *c)
+ 	c->via = APRS_VIA_RF;
+ 	c->dmr_dst = APRS_DMR_DST_DEFAULT;
+ 	c->rx_on = c->messaging;
++	// KISS defaults for a host that never sends the parameters
++	c->tnc_txdelay = APRS_TXDELAY_DEFAULT;
++	c->tnc_persist = 63;
++	c->tnc_slot_ms = 100;
++	c->tnc_txtail = 3;
++	c->tnc_fullduplex = false;
+ }
+ 
+ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+ {
+ 	aprs_cfg_default(c);
++	// The transparent TNC is a Tools setting, not an APRS one: it works before APRS has ever been saved
++	c->kiss_transparent = settings_kiss_tnc(s);
++	c->kiss = c->kiss_transparent;
+ 	if (s->aprs_stored != 1) {
+ 		return;
+ 	}
+@@ -54,7 +63,7 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+ 	c->compressed = (f & SETTINGS_APRS_COMPRESSED) != 0;
+ 	c->after_ptt = (f & SETTINGS_APRS_AFTER_PTT) != 0;
+ 	c->boot = (f & SETTINGS_APRS_BOOT) != 0;
+-	c->kiss = (f & SETTINGS_APRS_KISS) != 0;
++	c->kiss = c->kiss_transparent || (f & SETTINGS_APRS_KISS) != 0;
+ 	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
+ 	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
+ 	c->igate = (f2 & SETTINGS_APRS2_IGATE) != 0;
+@@ -380,3 +389,8 @@ bool aprs_host_enabled(void)
+ {
+ 	return aprs_s.cfg.kiss;
+ }
++
++bool aprs_host_transparent(void)
++{
++	return aprs_s.cfg.kiss_transparent;
++}
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+index 78aa752..3a627e3 100644
+--- a/core/aprs/aprs.h
++++ b/core/aprs/aprs.h
+@@ -70,6 +70,12 @@ typedef struct {
+ 	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
+ 	uint32_t dmr_dst;	// destination ID (private call)
+ 	bool kiss;		// KISS TNC on the host port
++	bool kiss_transparent;	// Tools > KISS on USB: the host owns AX.25, any frame, the current channel
++	uint8_t tnc_txdelay;	// KISS TXDELAY, 10 ms units
++	uint8_t tnc_persist;	// KISS PERSIST
++	uint16_t tnc_slot_ms;	// KISS SLOTTIME, ms
++	uint8_t tnc_txtail;	// KISS TXTAIL, 10 ms units
++	bool tnc_fullduplex;	// KISS FULLDUPLEX: skip the carrier check
+ 	bool to_is;		// our beacons to APRS-IS through the host helper
+ 	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
+ 	bool igate;		// RF -> APRS-IS
+@@ -183,6 +189,10 @@ typedef struct {
+ 	uint8_t level;
+ 	const uint8_t *tones;
+ 	uint16_t nbits;
++	bool kiss;		// current FM channel, not the APRS frequency
++	uint8_t persist;	// KISS p-persistence (0-255)
++	uint16_t slot_ms;	// KISS CSMA slot
++	bool fullduplex;	// KISS FULLDUPLEX: skip the carrier check
+ } aprs_rf_job_t;
+ // The radio core starts it: fills job (tones stay valid until aprs_rf_done). False: nothing after all
+ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms);
+@@ -236,6 +246,8 @@ bool aprs_msg_delete(uint8_t i);
+ 
+ // The KISS setting is on: the host port is APRS's (KISS frames with the AX.25 half, NMEA positions in any build)
+ bool aprs_host_enabled(void);
++// The transparent TNC (Tools > KISS on USB): the current FM channel, any AX.25 frame
++bool aprs_host_transparent(void);
+ 
+ // --- Calls into the AX.25 half (aprs_ax25.c, CONFIG_APRS_AFSK) that callers outside it use. Built without it they
+ // answer "nothing there", so a caller needs no switch of its own ---
+@@ -271,6 +283,8 @@ void aprs_set_test_call(const char *call);
+ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms);
+ // An APRS-IS line from the host helper (KISS SetHardware 'G')
+ void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms);
++// A KISS modem parameter from the host (TXDELAY, PERSIST, SLOTTIME, TXTAIL, FULLDUPLEX)
++void aprs_host_param(uint8_t cmd, uint8_t value);
+ // KISS-encoded bytes for the host: copies up to max, returns the count (0 = nothing waiting)
+ size_t aprs_host_output(uint8_t *out, size_t max);
+ // Or the same output a frame at a time, not KISS-encoded (type byte first): the next frame into out, its length (0
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+index cc99180..ae7d338 100644
+--- a/core/aprs/aprs_ax25.c
++++ b/core/aprs/aprs_ax25.c
+@@ -329,15 +329,19 @@ static bool band_tx(uint32_t hz)
+ 
+ static uint8_t rf_block(void)
+ {
+-	uint32_t hz = aprs_cfg_freq(&aprs_s.cfg);
+-	if (!aprs_s.me_ok) {
+-		return APRS_NO_CALL;
+-	}
+-	if (hz == 0) {
+-		return APRS_NO_FREQ;
+-	}
+-	if (!aprs_amateur_hz(hz) || !band_tx(hz)) {
+-		return APRS_NOT_AMATEUR;
++	// The transparent TNC is a modem on the channel the operator selected: no callsign, APRS frequency or
++	// ham-band rule
++	if (!aprs_s.cfg.kiss_transparent) {
++		uint32_t hz = aprs_cfg_freq(&aprs_s.cfg);
++		if (!aprs_s.me_ok) {
++			return APRS_NO_CALL;
++		}
++		if (hz == 0) {
++			return APRS_NO_FREQ;
++		}
++		if (!aprs_amateur_hz(hz) || !band_tx(hz)) {
++			return APRS_NOT_AMATEUR;
++		}
+ 	}
+ 	if (board.afsk == NULL || board.afsk->tx_start == NULL) {
+ 		return APRS_NO_AFSK;
+@@ -900,9 +904,16 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+ {
+ 	ax25_frame_t f;
+ 	aprs_parsed_t p;
+-	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI && f.pid == AX25_PID_NONE;
+ 	LOCK();
+ 	aprs_s.now = now_ms;
++	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI && f.pid == AX25_PID_NONE;
++	if (aprs_s.cfg.kiss_transparent) {
++		// The host owns AX.25: every FCS-valid frame, whatever its control field, PID or addresses. The radio's
++		// APRS side is fully off while the transparent TNC runs.
++		host_emit(KISS_CMD_DATA, frame, n);
++		UNLOCK();
++		return;
++	}
+ 	if (!ok) {
+ 		aprs_s.v.rx_bad++;
+ 		UNLOCK();
+@@ -1009,8 +1020,9 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+ {
+ 	const hal_afsk_t *h = board.afsk;
+ 	bool own = rx_by_board();
+-	bool want = aprs_s.cfg.rx_on && r->fm_rx && r->rx_hz != 0 && r->rx_hz == aprs_cfg_freq(&aprs_s.cfg) &&
+-		    (own || rx_by_stream());
++	// The transparent TNC follows the current FM channel; APRS listens only on its own frequency
++	bool want = r->fm_rx && r->rx_hz != 0 && (own || rx_by_stream()) &&
++		    (aprs_s.cfg.kiss || (aprs_s.cfg.rx_on && r->rx_hz == aprs_cfg_freq(&aprs_s.cfg)));
+ 	// The wait only after a refusal: an old rx_retry_ms compared 24.8 days later would read as in the future
+ 	if (want && !aprs_s.rx_running && (!aprs_s.rx_retry_wait || (int32_t)(now_ms - aprs_s.rx_retry_ms) >= 0)) {
+ 		aprs_s.rx_peak = 0;
+@@ -1097,7 +1109,13 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ 		UNLOCK();
+ 		return false;
+ 	}
+-	uint16_t flags = hdlc_flags_for_ms((uint16_t)(aprs_s.cfg.txdelay * 10u), AFSK_BAUD, MIN_FLAGS);
++	uint8_t txdelay = aprs_s.cfg.kiss_transparent ? aprs_s.cfg.tnc_txdelay : aprs_s.cfg.txdelay;
++	uint16_t tail = aprs_s.cfg.kiss_transparent ?
++		hdlc_flags_for_ms((uint16_t)(aprs_s.cfg.tnc_txtail * 10u), AFSK_BAUD, 1u) : TAIL_FLAGS;
++	if (tail > 255u) {
++		tail = 255u;
++	}
++	uint16_t flags = hdlc_flags_for_ms((uint16_t)(txdelay * 10u), AFSK_BAUD, MIN_FLAGS);
+ 	hdlc_enc_t e;
+ 	uint8_t n = 0;
+ 	for (;;) {
+@@ -1110,11 +1128,11 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ 		while (ok && n < aprs_s.qn) {
+ 			hdlc_enc_t keep = e;
+ 			uint16_t len = q_len(at);
+-			if (!hdlc_enc_frame(&e, &aprs_s.q[at + QUEUE_HDR], len) || !hdlc_enc_flags(&e, TAIL_FLAGS)) {
++			if (!hdlc_enc_frame(&e, &aprs_s.q[at + QUEUE_HDR], len) || !hdlc_enc_flags(&e, tail)) {
+ 				e = keep;
+ 				break;
+ 			}
+-			e.nbits -= 8u * (TAIL_FLAGS - 1u);
++			e.nbits -= 8u * (tail - 1u);
+ 			at += QUEUE_HDR + len;
+ 			n++;
+ 		}
+@@ -1130,13 +1148,17 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ 		UNLOCK();
+ 		return false;
+ 	}
+-	hdlc_enc_flags(&e, TAIL_FLAGS - 1u);	// room checked above
++	hdlc_enc_flags(&e, tail - 1u);	// room checked above
+ 	aprs_s.taken = n;
+ 	job->hz = aprs_cfg_freq(&aprs_s.cfg);
+ 	job->narrow = aprs_s.cfg.narrow;
+-	job->level = aprs_s.cfg.level;
++	job->level = aprs_s.cfg.kiss_transparent ? APRS_LEVEL_DEFAULT : aprs_s.cfg.level;
+ 	job->tones = aprs_s.tones;
+ 	job->nbits = (uint16_t)e.nbits;
++	job->kiss = aprs_s.cfg.kiss_transparent;
++	job->persist = aprs_s.cfg.kiss_transparent ? aprs_s.cfg.tnc_persist : 64;
++	job->slot_ms = aprs_s.cfg.kiss_transparent ? aprs_s.cfg.tnc_slot_ms : 100;
++	job->fullduplex = aprs_s.cfg.kiss_transparent && aprs_s.cfg.tnc_fullduplex;
+ 	aprs_s.v.rf_active = true;
+ 	aprs_changed();
+ 	UNLOCK();
+@@ -1377,23 +1399,46 @@ bool aprs_msg_delete(uint8_t i)
+ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+ {
+ 	ax25_frame_t f;
+-	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI;
++	bool ok;
+ 	LOCK();
++	aprs_s.now = now_ms;
+ 	aprs_s.v.host_in++;
+-	// Station identification: the source must be our callsign (any SSID); the APRS rules (amateur frequency,
+-	// callsign) apply as to our own packets; a burst of HOST_BURST, then one per HOST_REFILL_MS
+-	ok = ok && aprs_s.cfg.kiss && aprs_s.me_ok && strcmp(f.src.call, aprs_s.me.call) == 0 && aprs_s.host_tokens > 0 &&
+-	     aprs_s.block == APRS_OK && queue_raw(K_HOST, frame, n);
+-	if (ok) {
+-		aprs_s.host_tokens--;
++	if (aprs_s.cfg.kiss_transparent) {
++		// The host owns AX.25: any frame, any source, any control field or PID; the radio only frames and modulates.
++		ok = aprs_s.cfg.kiss && aprs_s.block == APRS_OK && n != 0 && n <= AX25_FRAME_MAX && queue_raw(K_HOST, frame, n);
+ 	} else {
++		// APRS's own KISS: the source must be our callsign, the APRS rules apply, and a burst of HOST_BURST,
++		// then one per HOST_REFILL_MS
++		ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI;
++		ok = ok && aprs_s.cfg.kiss && aprs_s.me_ok && strcmp(f.src.call, aprs_s.me.call) == 0 &&
++		     aprs_s.host_tokens > 0 && aprs_s.block == APRS_OK && queue_raw(K_HOST, frame, n);
++		if (ok) {
++			aprs_s.host_tokens--;
++		}
++	}
++	if (!ok) {
+ 		aprs_s.v.host_dropped++;
+ 	}
+-	(void)now_ms;
+ 	UNLOCK();
+ 	return ok;
+ }
+ 
++void aprs_host_param(uint8_t cmd, uint8_t value)
++{
++	LOCK();
++	if (aprs_s.cfg.kiss_transparent) {
++		switch (cmd) {
++		case KISS_CMD_TXDELAY: aprs_s.cfg.tnc_txdelay = value; break;
++		case KISS_CMD_PERSIST: aprs_s.cfg.tnc_persist = value; break;
++		case KISS_CMD_SLOTTIME: aprs_s.cfg.tnc_slot_ms = value != 0 ? (uint16_t)value * 10u : 10u; break;
++		case KISS_CMD_TXTAIL: aprs_s.cfg.tnc_txtail = value > 50u ? 50u : value; break;
++		case KISS_CMD_FULLDUPLEX: aprs_s.cfg.tnc_fullduplex = value != 0; break;
++		default: break;
++		}
++	}
++	UNLOCK();
++}
++
+ void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms)
+ {
+ #if CONFIG_APRS_IGATE
+diff --git a/core/aprs/aprs_host.c b/core/aprs/aprs_host.c
+index 35b828f..87eef88 100644
+--- a/core/aprs/aprs_host.c
++++ b/core/aprs/aprs_host.c
+@@ -76,6 +76,15 @@ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
+ 	case KISS_CMD_DATA:
+ 		aprs_host_frame(f + 1, n - 1u, now_ms);
+ 		break;
++	case KISS_CMD_TXDELAY:
++	case KISS_CMD_PERSIST:
++	case KISS_CMD_SLOTTIME:
++	case KISS_CMD_TXTAIL:
++	case KISS_CMD_FULLDUPLEX:
++		if (n >= 2) {
++			aprs_host_param(type & 0x0Fu, f[1]);
++		}
++		break;
+ 	case KISS_CMD_SETHW:
+ 		if (n >= 2 && f[1] == KISS_TAG_IS_LINE) {
+ 			aprs_host_is_line((const char *)f + 2, n - 2u, now_ms);
+@@ -84,7 +93,7 @@ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
+ 		}
+ 		break;
+ 	default:
+-		break;		// TXDELAY, persistence, slot time: the radio's own settings and CSMA apply (aprs.md 9)
++		break;
+ 	}
+ }
+ 
+diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
+index f200f4a..63d06ab 100644
+--- a/core/aprs/aprs_int.h
++++ b/core/aprs/aprs_int.h
+@@ -16,6 +16,14 @@
+ #if CONFIG_APRS_AFSK
+ #include "aprs/afsk.h"
+ 
++#if CONFIG_KISS_TNC
++// A host-owned link: a full AX.25 window of eight frames, and the received burst it may answer
++#define QUEUE_LEN	8		// frames waiting for the air
++#define QUEUE_HDR	4u		// each frame in the pool: length (16 bits), kind, tries, then the frame
++#define QUEUE_POOL	(QUEUE_LEN * (QUEUE_HDR + AX25_FRAME_MAX))
++#define TONES_BYTES	512		// one transmission: preamble, frames, tail (4096 symbols, 3.4 s)
++#define OUT_RING	3072		// frames for the host: a window of eight
++#else
+ #define QUEUE_LEN	2		// frames waiting for the air
+ #define QUEUE_HDR	4u		// each frame in the pool: length (16 bits), kind, tries, then the frame
+ #define QUEUE_POOL	(2u * QUEUE_HDR + AX25_FRAME_MAX + 144u)	// the longest frame, then one of ours: a message
+@@ -26,6 +34,7 @@
+ #else
+ #define OUT_RING	256		// only our own lines to APRS-IS
+ #endif
++#endif
+ 
+ #endif
+ 
+diff --git a/core/config.h b/core/config.h
+index e0f0a92..367a388 100644
+--- a/core/config.h
++++ b/core/config.h
+@@ -335,6 +335,10 @@
+ #ifndef CONFIG_APRS_RX
+ #define CONFIG_APRS_RX			CONFIG_APRS_AFSK
+ #endif
++// The transparent KISS TNC (Tools > KISS on USB): off unless the build asks for it
++#ifndef CONFIG_KISS_TNC
++#define CONFIG_KISS_TNC			0
++#endif
+ #ifndef CONFIG_APRS_IGATE
+ #define CONFIG_APRS_IGATE		(CONFIG_APRS_RX && CONFIG_HOSTLINK)
+ #endif
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+index 68909c9..aa41718 100644
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -435,6 +435,23 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+ #define SETTINGS_NET_TFTP_NO_WRITE	0x01u	// TFTP refuses codeplug writes (0: allowed, as the CPS over USB; docs/spec/tftp.md)
+ #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
+ #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID> / 13.<ID>/32 (5.3)
++#define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
++#define SETTINGS_NET_KISS_SPK		0x10u	// KISS: the speaker follows the open receiver (monitor by ear)
++// The transparent KISS TNC (Tools > KISS on USB): the host owns AX.25 on the current FM channel; the radio
++// only frames and modulates. Kept in net_flags so settings_t does not grow.
++static inline bool settings_kiss_tnc(const settings_t *s) { return (s->net_flags & SETTINGS_NET_KISS_TNC) != 0; }
++static inline void settings_set_kiss_tnc(settings_t *s, bool on)
++{
++	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
++				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
++}
++static inline bool settings_kiss_speaker(const settings_t *s) { return (s->net_flags & SETTINGS_NET_KISS_SPK) != 0; }
++static inline void settings_set_kiss_speaker(settings_t *s, bool on)
++{
++	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_SPK :
++				      s->net_flags & ~SETTINGS_NET_KISS_SPK);
++}
++
+ // settings_t.rs_flags
+ #define SETTINGS_RS_ROGER_BEEP		0x01u
+ #define SETTINGS_RS_TX_INHIBIT		0x02u
+-- 
+2.54.0
+

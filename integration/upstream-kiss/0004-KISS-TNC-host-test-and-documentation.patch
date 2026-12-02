@@ -1,0 +1,250 @@
+From eb6fa9751180b2ca05a3c939a3756b38b1a87b50 Mon Sep 17 00:00:00 2001
+From: Frosty <frosty@example.com>
+Date: Wed, 2 Dec 2026 14:50:14 -0600
+Subject: [PATCH 4/4] KISS TNC: host test and documentation
+
+---
+ docs/feature-matrix.md     |   1 +
+ docs/spec/README.md        |   1 +
+ docs/spec/aprs.md          |   5 ++
+ docs/spec/kiss-tnc.md      | 100 +++++++++++++++++++++++++++++++++++++
+ docs/user/13-aprs.md       |  16 ++++++
+ tests/host/aprsRadioTest.c |  41 +++++++++++++++
+ 6 files changed, 164 insertions(+)
+ create mode 100644 docs/spec/kiss-tnc.md
+
+diff --git a/docs/feature-matrix.md b/docs/feature-matrix.md
+index 7efa86e..1661541 100644
+--- a/docs/feature-matrix.md
++++ b/docs/feature-matrix.md
+@@ -378,6 +378,7 @@ clock`; ? = not known yet). No driver reads the clock yet ([radio-features.md](s
+ | APRS: AFSK positions, status, messages; DMR positions; KISS TNC | `APRS` | 31,872 | 19,664 | Includes APRS receive, KISS over TCP and APRS-IS where built. MD-380: AFSK TX needs the tone path (not written), DMR positions work |
+ | APRS on FM: AX.25 / AFSK packets, messages, KISS TNC | `APRS_AFSK` | 23,956 | 12,124 | Needs APRS and FM. Includes APRS receive, KISS over TCP and APRS-IS where built. Off, APRS sends positions over DMR only |
+ | APRS over DMR: LRRP or UDT positions to a gateway ID | `APRS_DMR` | 728 | 104 | Needs APRS and DMR. Off, APRS is FM only |
++| Transparent KISS TNC: raw AX.25 on the current FM channel (Tools > KISS on USB) | `KISS_TNC` | — | — | Needs APRS receive. DM-32UV: about 4.8 KB RAM and 1.5 KB flash with the eight-frame queue; off by default |
+ | APRS receive: demodulator, station list, digipeater | `APRS_RX` | 10,012 | — | DM-1701: FM receive audio on the I2S stream, squelch gated ([aprs](spec/aprs.md) 5.3). MD-380: not written |
+ | GPS screen: sky plot, signal bars, grid locator (Tools > Position) | `GPS_SKY` | 6,200 | 5,332 | Needs GPS. 176 B of RAM |
+ | APRS iGate rules (with tools/aprs_gate.py) | `APRS_IGATE` | 1,420* | — | Needs APRS receive. DM-1701: off by default |
+diff --git a/docs/spec/README.md b/docs/spec/README.md
+index 7eff339..7835dad 100644
+--- a/docs/spec/README.md
++++ b/docs/spec/README.md
+@@ -16,6 +16,7 @@ Past bugs, by subsystem: [gotchas.md](gotchas.md). Contributors read [docs/dev](
+ | [radio-features.md](radio-features.md) | Scan, the FM transmit extras (tones, burst, roger beep), beeps, battery and power management |
+ | [airband-and-broadcast.md](airband-and-broadcast.md) | Air band AM receive and broadcast FM receive, chosen by the frequency |
+ | [aprs.md](aprs.md) | APRS on FM and over DMR |
++| [kiss-tnc.md](kiss-tnc.md) | The transparent KISS TNC on the current FM channel |
+ | [position.md](position.md) | The radio's position: sources, settings, who reads it |
+ | [satellite.md](satellite.md) | PC-managed orbital data, satellite passes and Doppler frequency compensation |
+ | [ui.md](ui.md) | The user interface as built: screens, keys, the drawing layer ([docs/ux](../ux/) has the design) |
+diff --git a/docs/spec/aprs.md b/docs/spec/aprs.md
+index b58c683..65b403a 100644
+--- a/docs/spec/aprs.md
++++ b/docs/spec/aprs.md
+@@ -371,6 +371,11 @@ radio core into the station list).
+ 
+ ## 9. Host port: KISS TNC
+ 
++Two KISS modes share the host port. **Tools > APRS > KISS on USB** is the APRS TNC described here: it keeps
++the APRS callsign, frequency and rate rules and the APRS engine runs. **Tools > KISS on USB** is the transparent TNC
++([kiss-tnc.md](kiss-tnc.md), `SETTINGS_NET_KISS_TNC`, `CONFIG_KISS_TNC`): current FM channel, any AX.25 frame, the
++KISS timing parameters, and the APRS engine suspended while it is on.
++
+ With Tools > APRS > KISS on USB, the host link claims KISS frames (0xC0) and `$` lines on the USB serial port (and on
+ UDP port 3334 in USB network mode, where the host port runs over the network). The host link's TNC mode
+ (`HOSTLINK_TNC`) holds while frames flow and ends after 30 s idle, like the hotspot and CPS modes.
+diff --git a/docs/spec/kiss-tnc.md b/docs/spec/kiss-tnc.md
+new file mode 100644
+index 0000000..f6715d1
+--- /dev/null
++++ b/docs/spec/kiss-tnc.md
+@@ -0,0 +1,100 @@
++<!-- SPDX-License-Identifier: MIT -->
++<!-- Copyright (c) 2026 The RadioFoundry Authors -->
++
++# KISS TNC (1200 baud AFSK)
++
++A transparent packet modem: the host sends and receives AX.25 frames through KISS, and the radio only does HDLC
++framing, Bell 202 AFSK and PTT/CSMA. AX.25 link-layer state, retransmission, windowing, connected mode, routing,
++multiple ports and channel selection belong to the host. The TNC has one port and no AX.25 policy.
++
++Code: `core/aprs/kiss.c` (framing), `core/aprs/aprs_host.c` (the host link and KISS commands),
++`core/aprs/aprs_ax25.c` (the frame queue, HDLC/AFSK jobs and receive), `core/radio/radio_sm.c` (PTT and CSMA),
++`core/net/kiss_tcp.c` (TCP port 8001). The setting is `Tools > KISS on USB`
++(`settings_t.net_flags` `SETTINGS_NET_KISS_TNC`); it is not an APRS setting. The feature is
++`CONFIG_KISS_TNC`, off unless the build asks for it and needing `CONFIG_APRS_RX`.
++
++## 1. What it is
++
++- **1200 baud Bell 202 AFSK** (mark 1200 Hz, space 2200 Hz, NRZI) on the current FM channel/VFO.
++- **Raw AX.25 frames.** DATA frames from the host are the bytes of an AX.25 frame without its FCS. They are
++  HDLC-encoded and sent as they are: any source or destination callsign, any control field, any PID, any payload
++  that fits `AX25_FRAME_MAX`. The TNC does not parse AX.25.
++- **Every FCS-valid received frame** goes to the host as KISS DATA, again without interpretation. That includes
++  UI frames with a non-APRS PID, I/S frames, and frames the APRS parser does not understand.
++- **One KISS port**, port 0. The high nibble of the type byte must be 0; other ports are dropped.
++- **Current channel.** The operator tunes the packet channel in FM. KISS uses that channel's RX and TX frequency
++  (repeater offset included), bandwidth, power and TX tone. The APRS frequency setting is ignored while the TNC is
++  on. The TNC does not key on a digital, AM or broadcast-FM channel.
++- **Squelch and speaker.** The receive decoder runs on the FM audio before the squelch, so the operator's squelch
++  setting does not gate frames. The transmitter may key with the squelch open (`RS_RX`); the carrier check is the
++  receiver's noise reading. The speaker is muted while the TNC is on, since an open squelch would otherwise play
++  noise between frames; `Tools > KISS on USB > Speaker` turns it back on to monitor by ear.
++
++Not in this TNC: connected-mode AX.25, a node/BBS, NET/ROM, IP over AX.25, multiple ports, channel switching over
++KISS, 9600 baud G3RUH, 2400 baud, or 300 baud HF. 300 baud is out of scope for this VHF/UHF radio.
++
++## 2. KISS commands
++
++| Command | Value | Effect |
++|---|---|---|
++| DATA (0) | AX.25 bytes | queue for RF on the current channel |
++| TXDELAY (1) | 10 ms units | HDLC preamble before the frame (default 30 = 300 ms) |
++| PERSIST (2) | 0-255 | p-persistent CSMA probability, p = (value + 1) / 256 (default 63) |
++| SLOTTIME (3) | 10 ms units | CSMA slot time (default 10 = 100 ms; 0 becomes 10 ms) |
++| TXTAIL (4) | 10 ms units | closing flags after the frame (default 3; clamped to 500 ms) |
++| FULLDUPLEX (5) | 0/1 | skip the clear-carrier check and the 500 ms quiet hold before keying; p-persistence still applies |
++| SetHardware (6) | tag + bytes | `'G'` APRS-IS line, `'N'` NMEA sentence (the APRS helper) |
++| RETURN (0xFF) | - | ignored: there is no KISS mode to leave |
++
++The parameters are runtime state, reset to the defaults at power-on. They are not persisted. They apply only to the
++transparent TNC; the APRS menu's KISS on USB keeps the APRS rules and its own timing.
++
++## 3. Transmit
++
++1. The host link decodes a KISS frame and `aprs_host_frame` queues its DATA payload (`K_HOST`).
++2. When the radio task can transmit, `aprs_rf_take` builds the tone sequence: TXDELAY flags, the queued frames
++   back to back (as many as fit in the tone buffer), and TXTAIL flags. The FCS is appended by `hdlc_enc_frame`.
++3. The radio waits for a clear channel and p-persistent CSMA, keys the current channel's TX frequency, sends the
++   tones, unkeys and restores the current channel's receiver directly. A KISS job also waits 500 ms after the
++   channel last showed a carrier before keying (a station that just transmitted needs its receiver to recover);
++   KISS FULLDUPLEX skips that and the carrier check. A user PTT or a request aborts the job.
++4. A host frame is not retransmitted by the radio after a failure; KISS has no acknowledgement. The host's AX.25
++   layer owns retries.
++
++The transmit queue holds a full host window of eight frames; the host receive ring holds eight whole frames. A frame
++the queue refuses is dropped and counted in `host_dropped` (or `txq_dropped` for one of our own).
++
++## 4. Receive
++
++`aprs_ax25_rx_service` starts the board's AFSK receive path (or the FM audio tap) on the current FM channel while
++the TNC is on. `afsk_demod` checks the FCS and hands every good frame to `aprs_rx_frame`, which queues it for the
++host. In the transparent mode the APRS engine then stops: the station list, messages, digipeater and iGate never see
++the frame. APRS's own KISS mode (the APRS screen's row) keeps its previous behavior, parsing the UI subset as well.
++
++## 5. Host transports
++
++- USB serial (`hostlink`), and UDP port 3334 in USB network mode.
++- TCP port 8001 (`CONFIG_NET_KISS`), one client at a time.
++
++The host link's TNC mode holds while frames flow and ends after 30 s idle, as the other serial protocols do. NMEA
++lines (`$...`) are still accepted for APRS independently of the TNC setting.
++
++## 6. UI
++
++**Tools > KISS on USB** opens the TNC screen: the TNC switch (On/Off), the Speaker switch (Off by default), the
++current receive frequency, and the host RX (`host_out`) and TX (`host_in`) frame counters. The screen shows no
++AX.25 state because the TNC keeps none.
++
++## 7. APRS interaction
++
++The transparent TNC and APRS share the AFSK backend and the host port, but not the radio side. While the TNC is on,
++the APRS engine's radio side is **completely off**:
++
++- no automatic beacons, manual "send now", status or message transmission
++- no message retries or APRS-IS -> RF gating
++- no station list, message reception, digipeater or RF -> APRS-IS iGate
++- no sonde, DMR-position or other APRS receive updates
++
++The demodulator still runs, but only to hand frames to the KISS host on the **current** FM channel. If that channel
++is an APRS frequency, the host application handles APRS; the radio does not parse it. The APRS menu's own KISS switch
++is unchanged: it still applies the APRS callsign and frequency rules and keeps the APRS engine running.
+diff --git a/docs/user/13-aprs.md b/docs/user/13-aprs.md
+index 975ac46..4221ed8 100644
+--- a/docs/user/13-aprs.md
++++ b/docs/user/13-aprs.md
+@@ -186,6 +186,22 @@ Turn on **KISS on USB**, then run `tools/aprs_gate.py --port <radio port>`:
+ 
+ The radio can't be in hotspot mode at the same time.
+ 
++## Packet TNC (Tools > KISS on USB)
++
++For packet programs that bring their own AX.25 (Winlink, PAT, BPQ, a terminal), **Tools > KISS on USB** turns the
++radio into a transparent 1200 baud modem on the FM channel you have selected. Unlike **APRS > KISS on USB**, it does
++not require a callsign or the APRS frequency, sends any AX.25 frame the host gives it, and hands every received
++frame to the host. APRS is suspended while it is on.
++
++1. Tune the packet channel in FM. The repeater offset, tone, bandwidth and power are used as set.
++2. **Tools > KISS on USB**, then OK to turn the TNC On.
++3. Select the radio's USB serial port in the packet program at 1200 baud, KISS.
++4. **Speaker** (Off by default) plays the received audio if you want to monitor by ear.
++
++The screen shows the current receive frequency and the host RX/TX frame counters. KISS TXDELAY, PERSIST, SLOTTIME
++and TXTAIL from the program are honored; FULLDUPLEX skips the carrier check. The APRS menu's own **KISS on USB** is
++the APRS TNC and is unchanged.
++
+ In USB network mode the radio does both without the helper. APRS programs connect to the radio's address on TCP
+ port 8001 directly ([Services on the radio](15-usb-network.md#services-on-the-radio)). The radio logs in to an
+ APRS-IS server itself ([APRS-IS from the radio](15-usb-network.md#aprs-is-from-the-radio)). KISS on USB must be on
+diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
+index f4b76ef..fcec47c 100644
+--- a/tests/host/aprsRadioTest.c
++++ b/tests/host/aprsRadioTest.c
+@@ -1269,6 +1269,46 @@ static void test_queue_refused_counted(void)
+ 	CHECK(v1.txq_dropped == v0.txq_dropped + 1u);
+ }
+ 
++// Tools > KISS on USB: the host owns AX.25. Any frame, any source, any control field; the APRS engine is off and a
++// received supervisory frame goes to the host instead of the station list.
++static void test_host_transparent(void)
++{
++	reset();
++	aprs_cfg_t c;
++	aprs_get_cfg(&c);
++	c.kiss = true;
++	c.kiss_transparent = true;
++	aprs_set_cfg(&c, now);
++	CHECK(aprs_host_transparent());
++
++	aprs_view_t v0, v1;
++	aprs_get_view(&v0);
++	const uint8_t sabm[] = { 0x96, 0xaa, 0x60, 0x90, 0x9c, 0x40, 0xf4,	// KU0HN-10
++				 0x96, 0xaa, 0x60, 0x90, 0x9c, 0x40, 0x61,		// KU0HN
++				 0x3f };						// SABM, P=1
++	CHECK(aprs_host_frame(sabm, sizeof sabm, now));
++	aprs_get_view(&v1);
++	CHECK(v1.host_in == v0.host_in + 1u);
++
++	aprs_rf_job_t job;
++	CHECK(aprs_rf_take(&job, now));
++	CHECK(job.kiss && job.persist == 63 && job.slot_ms == 100 && !job.fullduplex);
++	aprs_rf_done(APRS_RF_ABORTED, now);
++
++	aprs_get_view(&v0);
++	const uint8_t rr[] = { 0x96, 0xaa, 0x60, 0x90, 0x9c, 0x40, 0xe0,	// KU0HN
++			       0x96, 0xaa, 0x60, 0x90, 0x9c, 0x40, 0x75,	// KU0HN-10
++			       0x01 };						// RR
++	aprs_rx_frame(rr, sizeof rr, now);
++	aprs_get_view(&v1);
++	CHECK(v1.host_out == v0.host_out + 1u);
++	CHECK(v1.stations == v0.stations);	// the APRS engine never saw it
++
++	c.kiss = c.kiss_transparent = false;
++	aprs_set_cfg(&c, now);
++	CHECK(!aprs_host_transparent());
++}
++
+ // The output ring holds plain frames: the serial port gets them KISS-escaped a byte at a time, net.c whole; a frame
+ // the serial port had begun is lost to the other, never passed on in part
+ static void test_host_output_framing(void)
+@@ -2469,6 +2509,7 @@ int main(void)
+ 	test_tx_power();
+ 	test_tx_power_own();
+ 	test_host_kiss_nmea();
++	test_host_transparent();
+ 	test_kiss_shared_decoder();
+ 	test_queue_pool();
+ 	test_messages();
+-- 
+2.54.0
+
