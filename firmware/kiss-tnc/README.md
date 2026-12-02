@@ -3,9 +3,9 @@
 Raw application image for the **Baofeng DM-32UV**, built from the fork's `main` plus the
 transparent KISS TNC work.
 
-- Source: `3d69853d` (upstream DM32 `785576e` plus the `integration/current` series)
-- Image: `rfoundry_dm32.bin`, 818,536 bytes
-- SHA-256: `655d15660f749bf8831143b5a543a15d2bedcfa696cea655c687c2be63078205`
+- Source: `2598dd3d` (upstream DM32 `785576e` plus the `integration/current` series)
+- Image: `rfoundry_dm32.bin`, 818,588 bytes
+- SHA-256: `f0f4631643b41832e81340cc43dd2e926d0083f51e49a5f35263d1cb26c8988e`
 - Build: **Everything enabled** — M17, P25, NXDN, YSF, D-STAR, APRS,
   DMR repeater roaming, wireless Zone/Channel Share and KISS.
 - While KISS is on, the radio's APRS side is fully suspended: no APRS RX,
@@ -16,6 +16,9 @@ transparent KISS TNC work.
   fixes, Tier III RX validation and radio-wide MDC-1200 PTT ID.
 - RAM: 211,224 / 211,456 bytes (232 bytes free); every task stack check passed
 - KISS TX and RX share one 8-slot pool (the link is half duplex).
+- After each KISS transmission the current FM receiver is restored directly; the
+  previous full retune kept it deaf through the peer's immediate ACK and stalled
+  connected-mode transfers.
 - APRS resumes only after KISS is switched off.
 - The AMBE codec is **not** included. The flasher takes it from your own radio.
 
