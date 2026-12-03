@@ -23,7 +23,7 @@ channel.
 - The AMBE codec is **not** included. The flasher takes it from your own radio.
 
 Every push to `kiss-tnc-fw` rebuilds this image and publishes it with
-[`.github/workflows/kiss-tnc.yml`](../.github/workflows/kiss-tnc.yml).
+[`.github/workflows/kiss-tnc.yml`](../../.github/workflows/kiss-tnc.yml).
 
 ## Flash
 

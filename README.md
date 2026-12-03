@@ -24,8 +24,8 @@ Esta rama incluye el **TNC KISS transparente de 1200 baudios** en el canal FM ac
 NXDN, YSF, D-STAR, APRS y DMR. La imagen ya está compilada y probada; no hace falta compilar nada para
 usarla.
 
-1. Descarga `rfoundry_dm32.bin` de la [última release](../../releases) de esta rama (o usa
-   [`firmware/kiss-tnc/rfoundry_dm32.bin`](firmware/kiss-tnc/rfoundry_dm32.bin)).
+1. Descarga `rfoundry_dm32.bin` de la [última release](../../releases) (la titulada **KISS TNC DM-32UV**)
+   o usa [`firmware/kiss-tnc/rfoundry_dm32.bin`](firmware/kiss-tnc/rfoundry_dm32.bin).
 2. Abre el **[web flasher](https://donttellmeimcute.github.io/dm32-web-cps-flasher/)** en Chrome o Edge de
    escritorio, con el cable de programación.
 3. Pon la radio en modo actualización: apagada, mantén **PTT + SK1** al encenderla y espera el LED verde.
