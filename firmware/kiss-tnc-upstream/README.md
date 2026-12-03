@@ -9,7 +9,7 @@ This is a stock upstream RadioFoundry image at `a8941a6` plus the four KISS TNC 
 - Build: `full` preset with `CONFIG_KISS_TNC=y` (M17, MDC-1200, D-STAR and the upstream feature set;
   monitor scan, CW, satellite TLE, HTTP, SFR off as in the preset)
 - RAM: 194,552 / 211,456 bytes (16,904 free); every task stack fits
-- Flash: 706,888 B of 880 KB
+- Flash: 706,892 B of 880 KB
 
 The AMBE codec is not included; the flasher takes it from the radio.
 
