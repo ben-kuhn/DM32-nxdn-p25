@@ -295,6 +295,9 @@ def prepare(tree, dstar=False):
 	# A KISS frame used the current FM channel: restore its receiver directly, not with a full tune() that leaves
 	# the TNC deaf through the peer's immediate ACK.
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-tnc-rx-turnaround.patch', cwd=tree)
+	# An S-frame (UA/RR/REJ) has no PID: accept 17 bytes, or connected-mode ACKs never reach the KISS host.
+	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-hdlc-sframe.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-hdlc-sframe-test.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 

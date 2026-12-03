@@ -18,6 +18,25 @@ los cambios de esta rama en [`integration/current/base.patch`](integration/curre
 >
 > **Sobre AES-256:** solo para sistemas comerciales / Part 90 autorizados para cifrar. No lo uses en bandas de radioaficionado: el servicio de aficionados es en claro, aun con licencia.
 
+## TNC KISS transparente
+
+El firmware incluye un **TNC KISS transparente de 1200 baudios** en el canal FM actual, además de APRS.
+El host maneja AX.25; la radio solo tramas HDLC y Bell 202, sin filtrar indicativos, tipos de trama ni
+velocidad. TXDELAY, PERSIST, SLOTTIME y TXTAIL de KISS se respetan.
+
+1. Sintoniza el canal de paquetes en FM (VFO o memoria, con su offset, ancho, potencia y tonos).
+2. Abre **Menú → Herramientas → KISS por USB** y pulsa **OK** para encender el TNC.
+3. Conecta el cliente KISS al puerto serie de la radio (115200 baudios) o usa el puerto **8001** en modo
+   red USB.
+
+Mientras el TNC está encendido, el lado APRS de la radio queda suspendido: no hay RX/TX de APRS ni envío
+de estaciones al host. La recepción de S-frames (UA/RR/REJ de 17 bytes, sin PID) está corregida, y tras
+cada transmisión KISS el receptor FM se restaura sin un retune completo. Validado en radio con una
+transferencia conectada de 10 KB en ambos sentidos a través de KU0HN-10 (CMS/WL2K).
+
+Instálalo con el [web flasher](https://donttellmeimcute.github.io/dm32-web-cps-flasher/) desde la última
+release, o con **Usar mi propia compilación del firmware** si compilaste la imagen tú mismo.
+
 ## Modos digitales
 
 | Modo | Disponible en la compilación oficial |
@@ -98,7 +117,7 @@ La release instalable más reciente está en [Releases](../../releases); el flas
 | DMR Tier III | Estación móvil, activada por defecto (`CONFIG_DMR_TRUNK`, `CONFIG_DMR_TRUNK_TX`): canal de control, registro, llamadas de grupo y privadas, datos cortos (RadioFoundry). Sin probar en un sistema real |
 | P25 troncal | Fase 1, activado por defecto (`CONFIG_P25_TRUNK`): canal de control, seguimiento de llamadas y **TX troncal** (registro, afiliación, petición de canal de voz con PTT) cuando el canal permite TX, tiene ID de unidad y TG y el sistema no es *solo escucha* (RadioFoundry). Sin probar en un sistema real |
 | Tonos de permiso estilo Motorola | DMR: el chirp de MOTOTRBO (cuatro notas rápidas). P25 y NXDN: el permiso de ASTRO 25 (tres bips de 910 Hz) antes de transmitir. Se apagan en Ajustes › Sonido › Tono de permiso. El primer PTT DMR tras NXDN, FM o P25 ya no sale sin voz: la voz retoma en su primer bloque la ruta del altavoz que el tono de permiso dejaba encendida (el fix 0043 se había perdido al cambiar de base; `3f1c173`, cubierto por `ambeVoiceTest` en host). **Pendiente confirmación en el aire** de ese primer PTT |
-| APRS, GPS, hotspot | TNC KISS transparente de 1200 baudios en el canal FM actual, por el cable de programación a 115200 baudios con **Herramientas → KISS por USB** (en inglés, **KISS on USB**), o por TCP 8001 en modo red USB. El host maneja AX.25; la radio solo tramas HDLC y Bell 202. No filtra indicativos, tipos de trama ni velocidad. TXDELAY, PERSIST, SLOTTIME y TXTAIL de KISS se respetan. Validado en software. Falta la prueba física de esta compilación. |
+| APRS, GPS, hotspot | TNC KISS transparente de 1200 baudios en el canal FM actual, por el cable de programación a 115200 baudios con **Herramientas → KISS por USB** (en inglés, **KISS on USB**), o por TCP 8001 en modo red USB. El host maneja AX.25; la radio solo tramas HDLC y Bell 202. No filtra indicativos, tipos de trama ni velocidad. TXDELAY, PERSIST, SLOTTIME y TXTAIL de KISS se respetan. Probado en radio con una transferencia conectada de 10 KB en ambos sentidos a través de KU0HN-10 (CMS/WL2K); los S-frames UA/RR/REJ de 17 bytes se reciben y el receptor vuelve sin un retune completo tras cada TX. |
 
 ## Cambio de base: qué se pierde y qué hacer
 
