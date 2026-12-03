@@ -85,8 +85,9 @@ NXDN, YSF y los demás modos digitales habilitados en la compilación.
 
 La herramienta Morse decodifica pulsos de la envolvente RF y permite
 practicar en el altavoz con texto, CQ, el indicativo y 73. En **Custom
-Modes** del flasher puedes habilitar Monitor Scan, Morse o ambos con los
-modos digitales de Full, Multimode o DMR + FM. Los tres perfiles estándar
+Modes** del flasher puedes habilitar Monitor Scan, Morse o ambos con
+Multimode o DMR + FM. La imagen Full de cinco modos ya ocupa el límite de
+RAM del DM-32UV, así que no admite esos módulos. Los tres perfiles estándar
 arrancan con ambas opciones apagadas. Las pruebas en placa siguen pendientes.
 Consulta [configuración, validación y límites de RF](docs/monitor-scan-cw.md).
 

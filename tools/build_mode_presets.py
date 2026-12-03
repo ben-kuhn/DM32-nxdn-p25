@@ -35,7 +35,9 @@ def experimental_variants():
     # single-module choices and the combined choice for each standard preset.
     modules = tuple(module for module in EXPERIMENTAL_MODULES if module != "satellite")
     yield "modes-p25-nxdn-ysf-satellite", frozenset((*MODES[:3], "satellite"))
-    for modes in ((), MODES[:3], MODES):
+    # The full five-mode image already fills the DM-32UV's RAM; Monitor Scan and Morse fit with
+    # Multimode (P25/NXDN/YSF) and DMR + FM, not with Full.
+    for modes in ((), MODES[:3]):
         for count in range(1, len(modules) + 1):
             for extra in itertools.combinations(modules, count):
                 selected = modes + extra
