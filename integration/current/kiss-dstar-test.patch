@@ -1,0 +1,43 @@
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -2824,19 +2824,19 @@
+ 	char err[256];
+ 	for (unsigned g = 0; g < sizeof sizes / sizeof sizes[0]; ++g) {
+ 		sim_reset(sim_geom_find(sizes[g]), SIM_MAP_K);
+-		if (!sim_run("dstar ok 6 up ok expect:screen=dstar-rx expect:focus=Station", err, sizeof err)) {
++		if (!sim_run("dstar ok 6 up up ok expect:screen=dstar-rx expect:focus=Station", err, sizeof err)) {
+ 			printf("FAIL empty D-STAR RX screen [%s]: %s\n", sizes[g], err); fails++;
+ 		}
+ 		sim_reset(sim_geom_find(sizes[g]), SIM_MAP_K);
+ 		if (!sim_run("dstar dlmode:dstar dstarmessage:ABCDEFGHIJKLMNOPQRST dstarrxend "
+-			"ok 6 up ok expect:screen=dstar-rx down ok expect:screen=dstar-message "
++			"ok 6 up up ok expect:screen=dstar-rx down ok expect:screen=dstar-message "
+ 			"expect:shows=ABCDEFGHIJKLMNOPQRST back expect:screen=dstar-rx expect:focus=Message",
+ 			err, sizeof err)) {
+ 			printf("FAIL retained full D-STAR text [%s]: %s\n", sizes[g], err); fails++;
+ 		}
+ 		sim_reset(sim_geom_find(sizes[g]), SIM_MAP_K);
+ 		if (!sim_run("dstar dstarmessage:GPS_TEST dstarposition:423601000,-710000000 dstarrxend "
+-			"ok 6 up ok up expect:focus=Distance expect:shows=4.8_km "
++			"ok 6 up up ok up expect:focus=Distance expect:shows=4.8_km "
+ 			"up expect:focus=My_longitude expect:shows=-71.0589 "
+ 			"up expect:focus=My_latitude expect:shows=42.3601 "
+ 			"up expect:focus=My_source expect:shows=GPS "
+@@ -2847,14 +2847,14 @@
+ 		}
+ 	}
+ 	sim_reset(sim_geom_find("240x320"), SIM_MAP_K);
+-	if (!sim_run("dstar dstarmessage:NO_POSITION ok 6 up ok up "
++	if (!sim_run("dstar dstarmessage:NO_POSITION ok 6 up up ok up "
+ 		"expect:focus=Distance expect:shows=-- expect:hides=0_m "
+ 		"dstarposition:423601000,-710000000 expect:shows=4.8_km "
+ 		"dstarnofix expect:shows=-- expect:hides=4.8_km", err, sizeof err)) {
+ 		printf("FAIL D-STAR range needs both positions: %s\n", err); fails++;
+ 	}
+ 	sim_reset(sim_geom_find("240x320"), SIM_MAP_K);
+-	if (!sim_run("dstar dstarposition:423601000,-710589000 ok 6 up ok up "
++	if (!sim_run("dstar dstarposition:423601000,-710589000 ok 6 up up ok up "
+ 		"expect:focus=Distance expect:shows=0_m", err, sizeof err)) {
+ 		printf("FAIL D-STAR valid zero range: %s\n", err); fails++;
+ 	}
