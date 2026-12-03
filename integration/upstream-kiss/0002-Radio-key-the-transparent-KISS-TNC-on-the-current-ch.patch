@@ -1,7 +1,7 @@
 From 2a497e9b3f76eea79e625a70baad829b4ebdd6ae Mon Sep 17 00:00:00 2001
 From: Frosty <frosty@example.com>
 Date: Wed, 2 Dec 2026 14:50:14 -0600
-Subject: [PATCH 2/4] Radio: key the transparent KISS TNC on the current
+Subject: [PATCH 2/5] Radio: key the transparent KISS TNC on the current
  channel
 
 ---

@@ -1,7 +1,7 @@
 From eb6fa9751180b2ca05a3c939a3756b38b1a87b50 Mon Sep 17 00:00:00 2001
 From: Frosty <frosty@example.com>
 Date: Wed, 2 Dec 2026 14:50:14 -0600
-Subject: [PATCH 4/4] KISS TNC: host test and documentation
+Subject: [PATCH 4/5] KISS TNC: host test and documentation
 
 ---
  docs/feature-matrix.md     |   1 +

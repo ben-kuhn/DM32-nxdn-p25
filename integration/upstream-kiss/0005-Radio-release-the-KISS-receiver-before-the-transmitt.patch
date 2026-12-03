@@ -1,0 +1,29 @@
+From 96fb88b3f1a3d3edfd48658f6f7e49eb596a9ea2 Mon Sep 17 00:00:00 2001
+From: Frosty <frosty@example.com>
+Date: Wed, 2 Dec 2026 19:51:24 -0600
+Subject: [PATCH 5/5] Radio: release the KISS receiver before the transmitter
+ takes the audio path
+
+---
+ core/radio/radio_sm.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 4055a0e..455570e 100644
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -6053,6 +6053,11 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
+ 	if (!aprs_rf_take(&sm->aprs_job, now_ms)) {
+ 		return;
+ 	}
++#if CONFIG_APRS_RX
++	// The transmitter takes the audio path: stop the receiver now so it is started again (and the audio mux
++	// re-enabled) after the job, not left holding the transmit path
++	aprs_rx_release();
++#endif
+ #if CONFIG_SCAN && CONFIG_DUAL_WATCH
+ 	if (dual_running(sm)) {
+ 		rx2_release(sm);	// the other receiver must be quiet while APRS has the transmitter
+-- 
+2.54.0
+

@@ -4,8 +4,8 @@ This is a stock upstream RadioFoundry image at `a8941a6` plus the four KISS TNC 
 [`../../integration/upstream-kiss`](../../integration/upstream-kiss). It carries no local fork patches.
 
 - Source: upstream `a8941a69a2bf0f6846bae4a0739b6e55ff9772f4`
-- Image: `rfoundry_dm32.bin`, 706,888 bytes
-- SHA-256: `037fa7f339576de8c9fe979933a23884799fafaccc99aabf9ee1c8d2a98b3cb6`
+- Image: `rfoundry_dm32.bin`, 706,892 bytes
+- SHA-256: `09c01955a4d901ea1773e803902f6d340610dbd929cda31df143f724adc684bb`
 - Build: `full` preset with `CONFIG_KISS_TNC=y` (M17, MDC-1200, D-STAR and the upstream feature set;
   monitor scan, CW, satellite TLE, HTTP, SFR off as in the preset)
 - RAM: 194,552 / 211,456 bytes (16,904 free); every task stack fits

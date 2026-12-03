@@ -26,7 +26,7 @@ This adds `CONFIG_KISS_TNC` (default `n`, needs `CONFIG_APRS_RX`) and **Tools > 
 
 - `tests/host/aprsRadioTest`: 748 checks, PASSED, including a transparent-mode test (non-UI SABM queued, current
   channel KISS job, RR delivered to the host, APRS station list untouched, mode restored).
-- DM-32UV full build with `CONFIG_KISS_TNC=y`: RAM 194,552 / 211,456 (16,904 free), flash 706,888 B, every task
+- DM-32UV full build with `CONFIG_KISS_TNC=y`: RAM 194,552 / 211,456 (16,904 free), flash 706,892 B, every task
   stack fits.
 - On-air KISS HIL/bench test pending; the image and test procedure are in `firmware/kiss-tnc-upstream/`.
 

@@ -1,7 +1,7 @@
 From da7a347550b3836782334b37c8388dbf9586b0ee Mon Sep 17 00:00:00 2001
 From: Frosty <frosty@example.com>
 Date: Wed, 2 Dec 2026 14:50:14 -0600
-Subject: [PATCH 3/4] UI: Tools > KISS on USB and a speaker toggle
+Subject: [PATCH 3/5] UI: Tools > KISS on USB and a speaker toggle
 
 ---
  core/ui/lang/es.po       |  5 +++
