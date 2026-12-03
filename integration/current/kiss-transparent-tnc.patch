@@ -1365,10 +1365,9 @@ index fab2416..937a06a 100644
  #if CONFIG_APRS_RX
  		if (hold) {
 diff --git a/core/ui/ui_find.c b/core/ui/ui_find.c
-index 57d1c06..fd3c77b 100644
 --- a/core/ui/ui_find.c
 +++ b/core/ui/ui_find.c
-@@ -37,14 +37,14 @@ static const struct {
+@@ -37,14 +37,14 @@
  	{ TRN(TITLE_CONTACTS, "Contacts"), NULL, SCR_CONTACTS }, { TRN(TITLE_MESSAGES, "Messages"), NULL,
  		SCR_MESSAGES },
  	{ TRN(TITLE_RECENT, "Recent"), NULL, SCR_RECENT }, { TRN(TITLE_CHANNELS, "Channels"), NULL, SCR_ZONES },
@@ -1382,21 +1381,20 @@ index 57d1c06..fd3c77b 100644
  #if CONFIG_APRS
 -	{ TRX(WORD_APRS, "APRS"), "beacon smartbeaconing symbol path kiss tnc gps", SCR_APRS },
 +	{ TRX(WORD_APRS, "APRS"), "beacon smartbeaconing symbol path gps", SCR_APRS },
+ #if CONFIG_APRS_RX
+ 	{ TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"), "heard", SCR_APRS_HEARD },
  #endif
- };
- #define PLACES_N	((uint8_t)(sizeof places / sizeof places[0]))
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index d02250e..2fceab5 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -7440,12 +7440,72 @@ static bool mixed_rx_start(void)
+@@ -7482,12 +7482,71 @@
  }
  #endif
  
 +// ======================= KISS TNC =======================
 +
-+// Tools > KISS on USB: the transparent TNC's switch and counters, as the Quansheng TNC screen has. The host owns
-+// AX.25; this screen only shows what the modem has done.
++// Tools > KISS on USB: the transparent TNC's switch and counters. The host owns AX.25; this screen only
++// shows what the modem has done.
 +static uint16_t kiss_count(void) { return 1; }
 +
 +static void kiss_item(uint16_t i, ui_item_t *it)
@@ -1454,35 +1452,34 @@ index d02250e..2fceab5 100644
 +
  // ======================= Tools =======================
  
- // Every tool keeps its number on every radio and build, so a key path (OK 6 7: Diagnostics; tests/hil/test_ui.py and the
- // user guide) is the same everywhere. Numbers 3, 4 and 5 are reserved in this firmware.
+ // Internal tool IDs stay independent of the shortcuts assigned to visible rows.
  enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
--       T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW, T_SATELLITE, T_COUNT };
-+       T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW, T_SATELLITE,
-+       T_KISS, T_COUNT };
+        T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
+-       T_SATELLITE, T_DSTAR_RX, T_COUNT };
++       T_SATELLITE, T_DSTAR_RX, T_KISS, T_COUNT };
  
  // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
  #if CONFIG_SCAN && CONFIG_UI_SETTINGS
-@@ -7456,6 +7516,8 @@ static void zone_scan_open(void);
+@@ -7498,6 +7557,8 @@
  // input instead, is left out where the radio measures neither)
  static bool tool_shown(uint16_t i)
  {
 +	if (i == T_KISS)
 +		return CONFIG_APRS_AFSK && board.afsk != NULL;	// a board with an AFSK modem
- 	if (i == T_SATELLITE)
- 		return CONFIG_SATELLITE_TLE;
- 	if (i == T_HOTSPOT || i == T_USB_NET || i == T_SFR)
-@@ -7546,6 +7608,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ 	if (i == T_DSTAR_RX) {
+ #if CONFIG_DSTAR
+ 		return true;
+@@ -7596,6 +7657,9 @@
+ #if CONFIG_DSTAR
+ 		[T_DSTAR_RX] = TRN(DSTAR_RX_TITLE, "D-STAR RX"),
  #endif
- #if CONFIG_SATELLITE_TLE
- 		[T_SATELLITE] = TRN(SATELLITE_2, "Satellite"),
-+#endif
 +#if CONFIG_APRS_AFSK
 +		[T_KISS] = TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"),
- #endif
++#endif
  	};
  	uint16_t i = tools_row(row);
-@@ -7625,6 +7690,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
+ 	if (i >= T_COUNT)
+@@ -7661,6 +7725,9 @@
  		it->flags |= UI_ITEM_DIM;
  #endif
  		break;
@@ -1492,17 +1489,17 @@ index d02250e..2fceab5 100644
  	case T_APRS:
  		if (!CONFIG_APRS)
  			it->flags |= UI_ITEM_DIM;
-@@ -7726,6 +7794,7 @@ static void tools_select(uint16_t row, bool hold)
- 	case T_DIAG: ui_push(SCR_DIAG, 0); break;
+@@ -7748,6 +7815,7 @@
+ #endif
  	case T_ROAM: ui_push(SCR_ROAM, 0); break;
  	case T_APRS: ui_push(SCR_APRS, 0); break;
 +	case T_KISS: ui_push(SCR_KISS, 0); break;
  	case T_ZONE_OFFER: ui_push(SCR_OFFER, 0); break;
  #if CONFIG_SATELLITE_TLE
  	case T_SATELLITE: ui_push(SCR_SATELLITE_PASSES, 0); break;
-@@ -10156,7 +10225,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
- 	[SCR_PICKER] = &picker_screen, [SCR_INFO] = &info_screen, [SCR_CONFIRM] = &confirm_screen,
- 	[SCR_DIAG] = &diag_screen, [SCR_EMERGENCY] = &emergency_screen, [SCR_SCAN] = &scan_screen,
+@@ -10325,7 +10393,7 @@
+ #endif
+ 	[SCR_EMERGENCY] = &emergency_screen, [SCR_SCAN] = &scan_screen,
  	[SCR_ROAM] = &roam_screen, [SCR_APRS] = &ui_aprs_screen, [SCR_APRS_HEARD] = &ui_aprs_heard_screen,
 -	[SCR_APRS_STATION] = &ui_aprs_station_screen,
 +	[SCR_KISS] = &kiss_screen, [SCR_APRS_STATION] = &ui_aprs_station_screen,
@@ -1523,13 +1520,12 @@ index df11d7a..3060cc2 100644
  	SCR_CHANNELS, SCR_CHANNEL,	// every codeplug channel by number; one channel's settings (arg = its number)
  	SCR_CRASH,			// the crash log's record (arg 1: the prompt after the restart; CONFIG_CRASH_SCREEN)
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index b2ba209..47fd52e 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
-@@ -505,6 +505,8 @@ typedef enum {
- 	UI_SET_SCAN_CHANNEL_NUMBER,
- 	UI_SET_FM_MDC_WHEN,
+@@ -507,6 +507,8 @@
+ 	UI_SET_FM_MDC_WHEN, UI_SET_DSTAR_DPRS,
  	UI_SET_VOX_LEVEL, UI_SET_VOX_TAIL_MS,
+ 	UI_SET_P25_TX_OFFSET,
 +	// Tools > KISS on USB: the transparent 1200 baud AFSK TNC on the host port (settings_t.net_flags)
 +	UI_SET_KISS_TNC,
  	UI_SET_COUNT
@@ -2163,18 +2159,17 @@ index 6f41e36..fc5a91a 100644
  {
  	return kiss_on;
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
-index 3f9fac4..90ba794 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
-@@ -2934,6 +2934,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
- 	hotspot_on = rx_on = usb_net = usb_up = false;
+@@ -3032,6 +3032,7 @@
+ #endif
  	board.netif = &sim_netif;
  	aprs_sim_reset();
 +	sim_late[UI_SET_KISS_TNC - UI_SET_RAM_COUNT] = 0;	// each flow starts with the TNC off
  #if CONFIG_DMR_TRUNK
  	t3_tagged = false;
  	memset(&view.t3, 0, sizeof view.t3);
-@@ -3392,7 +3393,7 @@ static bool check(const char *kv, char *err, size_t len)
+@@ -3500,7 +3501,7 @@
  	else if (strcmp(key, "pos_lat") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LAT));
  	else if (strcmp(key, "pos_lon") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LON));
  	else if (strcmp(key, "pos_dmrgps") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_DMR_CALLS));
@@ -2184,22 +2179,21 @@ index 3f9fac4..90ba794 100644
  	else if (strcmp(key, "roam") == 0) snprintf(got, sizeof got, "%u", view.roam.state);	// RROAM_STATE_*
  	else if (strcmp(key, "roamzone") == 0) snprintf(got, sizeof got, "%u", view.roam.zone_on);
 diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
-index d534f7e..4d218a3 100644
 --- a/tests/host/uiFlowTest.c
 +++ b/tests/host/uiFlowTest.c
-@@ -31,9 +31,9 @@
+@@ -40,9 +40,9 @@
+ #define TOOLS_DSTAR_N 0
  #endif
- 
  #if CONFIG_RSSI_GRAPH
--#define TOOLS_LAST_EXISTING "ok 6 up up"
-+#define TOOLS_LAST_EXISTING "ok 6 up up up"	// past KISS on USB, RSSI graph, to RX past bands
+-#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up up"
++#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up up up"
  #else
--#define TOOLS_LAST_EXISTING "ok 6 up"
-+#define TOOLS_LAST_EXISTING "ok 6 up up"	// past KISS on USB, to RX past bands
+-#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up"
++#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up up"
  #endif
  
  static int fails, flows_run;
-@@ -256,11 +256,11 @@ static const flow_t flows[] = {
+@@ -265,11 +265,11 @@
  	{ "Tools omits Hotspot, USB network and Single-freq repeater", "", "ok 6",
  	  "screen=tools hides=Hotspot hides=USB_network hides=Single-freq_repeater", 2, false },
  #if CONFIG_RSSI_GRAPH
@@ -2213,40 +2207,24 @@ index d534f7e..4d218a3 100644
 -	{ "RSSI graph exits with Back", "ok 6 up ok", "back", "screen=tools", 1, false },
 +	{ "RSSI graph exits with Back", "ok 6 up up ok", "back", "screen=tools", 1, false },
  #endif
- 	{ "Tools shortcut 3 is reserved", "ok 6", "3", "screen=tools toast=No_item", 1, false },
- 	{ "Tools shortcut 4 is reserved", "ok 6", "4", "screen=tools toast=No_item usbnet=0", 1, false },
-@@ -320,7 +320,7 @@ static const flow_t flows[] = {
+ 	{ "Tools shortcut 3 opens Roaming", "ok 6", "3", "screen=roaming", 1, false },
+ 	{ "Tools shortcut opens APRS", "ok 6", SIM_TOOLS_APRS, "screen=aprs", 1, false },
+@@ -328,7 +328,7 @@
  	{ "DMR encrypted RX without a usable cipher warns", "cipher:ready", "rx:9991234,201,e", "nomarkbefore=Joe shows=Encrypted:", 0, false },
  	{ "DMR clear RX ignores the transmit key", "cipher:ready", "rx:9991234,201,g", "nomarkbefore=Joe hides=Encrypted:", 0, false },
  #if CONFIG_TONE_SCAN
--	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 4 + CONFIG_RSSI_GRAPH, false },
-+	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 5 + CONFIG_RSSI_GRAPH, false },
+-	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 4 + CONFIG_RSSI_GRAPH + TOOLS_DSTAR_N, false },
++	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 5 + CONFIG_RSSI_GRAPH + TOOLS_DSTAR_N, false },
  	{ "11 tone search shows the detected DCS code", "down tone-search " TOOLS_LAST_EXISTING " ok", "down ok",
  	  "screen=tonescan shows=D023I", 2, false },
  #endif
-@@ -336,12 +336,12 @@ static const flow_t flows[] = {
- 	{ "11 extended RX On choice survives restart", "extended-bands " TOOLS_LAST_EXISTING " ok ok reboot " TOOLS_LAST_EXISTING, "",
- 	  "screen=tools shows=RX_past_bands shows=On", 7, false },
- 	{ "11 zone scan speed opens from Tools", "", TOOLS_LAST_EXISTING " ok",
--	  "screen=group shows=Zone_scan_speed shows=Empty-channel_dwell shows=25_ms shows=Resume_after_call", 4 + CONFIG_RSSI_GRAPH, false },
-+	  "screen=group shows=Zone_scan_speed shows=Empty-channel_dwell shows=25_ms shows=Resume_after_call", 5 + CONFIG_RSSI_GRAPH, false },
- 	{ "11 zone scan speed survives a restart", TOOLS_LAST_EXISTING " ok ok", "reboot " TOOLS_LAST_EXISTING,
--	  "screen=tools shows=Zone_scan_speed shows=50_ms", 3 + CONFIG_RSSI_GRAPH, false },
-+	  "screen=tools shows=Zone_scan_speed shows=50_ms", 4 + CONFIG_RSSI_GRAPH, false },
- 	{ "11 scan resume delay is saved", TOOLS_LAST_EXISTING " ok down ok",
- 	  "reboot " TOOLS_LAST_EXISTING " ok", "screen=group shows=Resume_after_call shows=3_s",
--	  4 + CONFIG_RSSI_GRAPH, false },
-+	  5 + CONFIG_RSSI_GRAPH, false },
- #if CONFIG_VFO && CONFIG_SCAN
- 	{ "11 VFO scan low uses the tuned frequency", "ok 4 up ok " TOOLS_LAST_EXISTING " up", "ok",
- 	  "screen=tools focus=Scan_low shows=146.520", 1, false },
-@@ -1153,7 +1153,8 @@ static const flow_t flows[] = {
+@@ -1181,7 +1181,8 @@
  	{ "G GPS clock page", "ok 6 2", "up", "shows=2026-11-23", 1, false },
  	{ "G GPS grid page", "ok 6 2", "4", "shows=FN42li", 1, false },
  	{ "G GPS pages wrap", "ok 6 2", "up down", "shows=Status", 2, false },
--	{ "A KISS on USB", "ok 6 8", "up up up ok", "aprs_kiss=1", 4, false },
+-	{ "A KISS on USB", "ok 6 " SIM_TOOLS_APRS, "up up up ok", "aprs_kiss=1", 4, false },
 +	{ "Tools KISS on USB", "", "ok 6 up ok", "screen=kiss focus=KISS_on_USB shows=KISS_on_USB", 4, false },
 +	{ "Tools KISS on USB turns on", "ok 6 up ok", "ok", "screen=kiss kiss_tnc=1 shows=On", 1, false },
  	// SSID: the last row (set once); OK steps up and wraps, a long OK steps back
- 	{ "A SSID shows the default", "ok 6 8", "up", "focus=SSID shows=7 aprs_ssid=7", 1, false },
- 	{ "A SSID: the next one", "ok 6 8 up", "ok ok", "aprs_ssid=9 shows=9", 2, false },
+ 	{ "A SSID shows the default", "ok 6 " SIM_TOOLS_APRS, "up", "focus=SSID shows=7 aprs_ssid=7", 1, false },
+ 	{ "A SSID: the next one", "ok 6 " SIM_TOOLS_APRS " up", "ok ok", "aprs_ssid=9 shows=9", 2, false },

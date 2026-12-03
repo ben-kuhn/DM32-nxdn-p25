@@ -15,11 +15,6 @@ from build_current import EXPERIMENTAL_MODULES
 MODES = ("p25", "nxdn", "ysf", "m17", "dstar")
 PREBUILT = {frozenset(MODES), frozenset(MODES[:3]), frozenset()}
 SWITCHES = {**{mode: mode.upper() for mode in MODES}, **EXPERIMENTAL_MODULES}
-# NXDN+YSF+M17 without P25 is the one stable combination that does not fit with the full
-# diagnostics and GPS UTM set: trim those two non-mode features to keep the mode preset.
-RAM_TIGHT = {
-    "modes-nxdn-ysf-m17": ("CONFIG_DMR_CRC_DIAG ?= n", "CONFIG_GPS_UTM ?= n"),
-}
 
 
 def mode_variants():
@@ -40,9 +35,7 @@ def experimental_variants():
     # single-module choices and the combined choice for each standard preset.
     modules = tuple(module for module in EXPERIMENTAL_MODULES if module != "satellite")
     yield "modes-p25-nxdn-ysf-satellite", frozenset((*MODES[:3], "satellite"))
-    # The full five-mode image already fills the DM-32UV's RAM; Monitor Scan and Morse fit with
-    # Multimode (P25/NXDN/YSF) and DMR + FM, not with Full.
-    for modes in ((), MODES[:3]):
+    for modes in ((), MODES[:3], MODES):
         for count in range(1, len(modules) + 1):
             for extra in itertools.combinations(modules, count):
                 selected = modes + extra
@@ -71,7 +64,6 @@ def main():
         config = ["# SPDX-License-Identifier: GPL-3.0-or-later", "# Copyright (c) 2026 lyra XE1POC"]
         config.extend(f"CONFIG_{name} ?= {'y' if mode in modes else 'n'}" for mode, name in SWITCHES.items())
         config.extend(("CONFIG_NET_HTTP ?= n", "CONFIG_SFR ?= n", "CONFIG_MDC1200 ?= y"))
-        config.extend(RAM_TIGHT.get(variant, ()))
         (tree / "config" / "variants" / f"{variant}.mk").write_text("\n".join(config) + "\n", encoding="utf-8")
         subprocess.run([
             "make", f"-j{args.jobs}", "BOARD=dm32", f"VARIANT={variant}", f"CROSS={args.cross}",

@@ -18,7 +18,8 @@ This fork stands on two upstream projects:
   YSF, D-STAR, MDC-1200, the DM32 UI/band work and the APRS/DMR feature
   set this fork starts from.
 - **This fork**, [ben-kuhn/DM32-nxdn-p25](https://github.com/ben-kuhn/DM32-nxdn-p25),
-  keeps those features and adds the KISS TNC work described below.
+  keeps those features and adds the KISS TNC work described below. It is
+  synced with the `donttellmeimcute` main branch through `f72c12b`.
 
 Full documentation for the base firmware, its modes and its codeplug
 features lives in the upstream repositories. This README covers what this
@@ -84,20 +85,22 @@ The changes that made it fit:
 
 Results:
 
+On the older base the KISS work first brought the full image to
+211,320 / 211,456 bytes (136 bytes free). The latest upstream sync freed
+several more kilobytes, so the merged tree now has much more headroom:
+
 | Build | Flash | RAM | Free | Task stacks |
 |---|---:|---:|---:|---|
-| KISS test image | 837,508 B | 211,320 B | 136 B | pass |
-| Main release | 818,592 B | 211,224 B | 232 B | pass |
+| Full five-mode build with KISS | 822,748 B | 196,880 B | 14,576 B | pass |
+| Full + Monitor Scan + Morse | 837,724 B | 198,064 B | 13,392 B | pass |
 
-Two further limits surfaced while packaging the release matrix:
+The earlier release-matrix limits were removed after the sync: the full
+five-mode image now carries Monitor Scan and Morse again, and the
+NXDN+YSF+M17 preset no longer needs its diagnostics/UTM trim.
 
-- **Full five-mode + Monitor Scan/CW** overflowed RAM by 952 bytes
-  (212,408 / 211,456). The Full P25+NXDN+YSF+M17+D-STAR image cannot carry
-  the experimental modules. Monitor Scan and Morse are now built with
-  **Multimode** and **DMR + FM** only.
-- **NXDN+YSF+M17 without P25** overflowed by 176 bytes. That preset now
-  turns off `CONFIG_DMR_CRC_DIAG` and `CONFIG_GPS_UTM`; it builds at
-  211,072 / 211,456 bytes with all stacks passing.
+One stack margin remained: the KISS UI's call graph left the YSF-only
+preset's DMR task 24 bytes over its 512-word stack. The DMR task is now
+544 words (128 bytes more), and every mode preset passes the stack check.
 
 ## Build and CI
 
@@ -121,14 +124,10 @@ CI:
 - `.github/workflows/kiss-tnc.yml` on the `kiss-tnc-fw` branch builds the
   KISS development image and runs the APRS/AX.25/KISS/UI host tests.
 
-The build and release tests caught three non-KISS issues, now fixed on
-`main`:
-
-- translations are synced after the KISS patches move a UI string from
-  `ui_aprs.c` to `ui_menus.c`
-- the full five-mode image no longer offers the RAM-heavy experimental
-  modules
-- the NXDN+YSF+M17 preset trims its diagnostics/UTM features to fit
+The build and release tests also caught one KISS-side issue: translations
+must be synced after the KISS patches move a UI string from `ui_aprs.c` to
+`ui_menus.c`. The latest upstream sync then restored the full mode-preset
+matrix, including Monitor Scan and Morse with the five-mode image.
 
 ## Flash
 
@@ -165,9 +164,8 @@ from your own radio.
 - On the radio: a connected-mode transfer through the **KU0HN-10 BBS**
   (CMS/WL2K) moved 10 KB in each direction with PAT at 100% and a clean
   disconnect, after the S-frame fix.
-- The current main release was built and verified by CI; its full image is
-  818,592 bytes with SHA-256
-  `357a137fa91ba794bcd69657515124e50c45b5c42a21cc4c7895f44c5907e7ec`.
+- The latest main release is built and verified by CI; its manifest and
+  `SHA256SUMS` are attached to the release.
 
 ## Credits
 

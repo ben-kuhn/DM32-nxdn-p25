@@ -74,13 +74,16 @@ jobs:
             radioCoreTest t3CodeplugTest t3PduTest t3MsTest t3AccessTest t3ViewTest
             nxdnTest nxdnCodeplugTest nxdnEngineTest nxdnEngineTestAes radioCoreTestNxdnScrambler ambeVoiceReplayTest radioFeaturesReplayTest
             aesTest ysfTest ysfEngineTest radioCoreTestYsf
-            radioCoreTestP25Nxdn radioCoreTestAirInterop fd6818Test m17Test m17VoiceTest radioCoreTestM17 radioCoreTestDstar
+            cpsFastTest radioCoreTestP25T radioCoreTestP25Nxdn radioCoreTestAirInterop fd6818Test m17Test m17VoiceTest radioCoreTestM17 radioCoreTestDstar
             ambeVoiceRxTrimTest p25CodeplugTest satelliteStoreTest satelliteChannelsTest satelliteOrbitTest satelliteServiceTest
             mmdvmTest codeplugEditTest codeplugEditTestDstar codeplugTagTest settingsTest uiFlowTest uiFlowTestReplay uiFlowTestDstar"
           make -C "$T" -j4 $tests
           for t in $tests; do
             (cd "$T" && ./"$t")
           done
+
+      - name: Check Factory Classic color layout
+        run: make -C build/current/tests/host check-classic-ui
 
       - name: Check graphics, translations and split-duplex scheduling
         working-directory: build/current
@@ -120,6 +123,15 @@ jobs:
             build/current/core/dmr/ambe/ambeFec.c tests/test_dstar_stream.c -o "$RUNNER_TEMP/dstar-stream"
           "$RUNNER_TEMP/dstar-stream"
 
+      - name: Check D-STAR GPS-A and NMEA reception
+        run: |
+          set -eu
+          cc -std=c11 -O2 -Wall -Wextra -Werror -Isrc/dstar -Ibuild/current/core \
+            src/dstar/dv_data.c src/dstar/dv_frame.c \
+            build/current/core/aprs/aprs_fmt.c build/current/core/position/nmea.c \
+            tests/test_dstar_data.c -o "$RUNNER_TEMP/dstar-data"
+          "$RUNNER_TEMP/dstar-data"
+
       - name: Check D-STAR GMSK receive acquisition
         run: |
           set -eu
@@ -137,7 +149,7 @@ jobs:
           make -C build/current/tests/host cpsSim gfxSplashTest
           (cd build/current/tests/host && ./gfxSplashTest)
           build/current/tests/host/cpsSim --populate --dump "$RFOUNDRY_SITE_FIXTURES/codeplug_sim.bin" </dev/null
-          node --test build/current/site/tests/{modes,csv,channel-aes,bootimage}.test.mjs
+          node --test build/current/site/tests/{modes,csv,channel-aes,bootimage,p25-lists}.test.mjs
 
       - name: Check the P25 and NXDN bench tools
         run: |
@@ -203,6 +215,9 @@ jobs:
           ls -l dist
           (cd dist && sha256sum -c SHA256SUMS)
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Package the matching codeplug editor
+        run: python3 tools/package_cps.py
 
       - name: Keep as artifact
         uses: actions/upload-artifact@v4
