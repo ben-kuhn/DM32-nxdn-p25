@@ -298,6 +298,8 @@ def prepare(tree, dstar=False):
 	# An S-frame (UA/RR/REJ) has no PID: accept 17 bytes, or connected-mode ACKs never reach the KISS host.
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-hdlc-sframe.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-hdlc-sframe-test.patch', cwd=tree)
+	# The KISS patches move UI strings between files: sync the catalogs after them so the i18n check passes.
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
