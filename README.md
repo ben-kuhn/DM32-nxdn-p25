@@ -36,7 +36,9 @@ Open **Menu → Tools → KISS on USB**, tune any FM channel or VFO, and press
   field or PID is passed through
 - the **currently selected FM channel**, including repeater offset,
   bandwidth, power level and CTCSS/DCS tones
-- USB serial at 115200 baud, or TCP port **8001** in USB network mode
+- USB serial at 115200 baud, or TCP port **8001** when the host link is
+  running PPP over the programming cable (the DM-32UV's IP link; boards
+  with USB can use the USB network personality instead)
 - KISS **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL** are honored
 - `FULLDUPLEX` is accepted but not required
 
@@ -64,6 +66,16 @@ The fix is:
 
 A host regression encodes and decodes a 15-byte AX.25 frame plus FCS and
 checks that the KISS path still receives it.
+
+### IP gateway and network services
+
+The full build also keeps RadioFoundry's DMR IP gateway (`DMR_IP_GATEWAY`)
+and PPP host link (`NET_PPP`). On the DM-32UV the host link is **PPP over
+the programming cable**; the USB network personality is for boards that
+have it. The gateway routes IPv4 over DMR — radios at `12.x.y.z`, talkgroups
+at `225.x.y.z` — and exposes KISS on TCP port **8001**, plus mDNS and TFTP.
+The web status page, web control, `rigctld` and APRS-IS are compiled out of
+the full image to save RAM; a custom build can enable them.
 
 ## Memory work
 
