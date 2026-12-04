@@ -1,0 +1,252 @@
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -430,6 +430,9 @@
+ #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
+ #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
+ #define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
++#define SETTINGS_NET_KISS_SPEED		0x30u	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
++#define SETTINGS_NET_KISS_SPEED_SHIFT	4
++#define SETTINGS_NET_KISS_IL2P		0x40u	// the KISS TNC uses IL2P framing/FEC, not AX.25 HDLC
+ 
+ // The transparent KISS TNC (Tools > KISS on USB): one port, 1200 baud Bell 202 AFSK on the current FM channel. The
+ // host owns AX.25; the radio only frames and modulates. Kept in net_flags so settings_t stays 460 bytes.
+@@ -439,6 +442,22 @@
+ 	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
+ 				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
+ }
++// KISS modem speed: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK (3 reserved)
++static inline uint8_t settings_kiss_speed(const settings_t *s)
++{
++	return (uint8_t)((s->net_flags & SETTINGS_NET_KISS_SPEED) >> SETTINGS_NET_KISS_SPEED_SHIFT);
++}
++static inline void settings_set_kiss_speed(settings_t *s, uint8_t speed)
++{
++	s->net_flags = (uint8_t)((s->net_flags & ~SETTINGS_NET_KISS_SPEED) |
++				 ((speed & 3u) << SETTINGS_NET_KISS_SPEED_SHIFT));
++}
++static inline bool settings_kiss_il2p(const settings_t *s) { return (s->net_flags & SETTINGS_NET_KISS_IL2P) != 0; }
++static inline void settings_set_kiss_il2p(settings_t *s, bool on)
++{
++	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_IL2P :
++				      s->net_flags & ~SETTINGS_NET_KISS_IL2P);
++}
+ // settings_t.rs_flags
+ #define SETTINGS_RS_ROGER_BEEP		0x01u
+ #define SETTINGS_RS_TX_INHIBIT		0x02u
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+--- a/core/aprs/aprs.h
++++ b/core/aprs/aprs.h
+@@ -65,6 +65,8 @@
+ 	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
+ 	uint32_t dmr_dst;	// destination ID (private call)
+ 	bool kiss;		// the transparent KISS TNC is on (Tools > KISS on USB; settings_t.net_flags)
++	uint8_t kiss_speed;	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
++	bool kiss_il2p;		// KISS framing/FEC is IL2P, not AX.25 HDLC
+ 	bool to_is;		// our beacons to APRS-IS through the host helper
+ 	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
+ 	bool igate;		// RF -> APRS-IS
+@@ -177,6 +179,8 @@
+ 	const uint8_t *tones;
+ 	uint16_t nbits;
+ 	bool kiss;
++	uint8_t kiss_speed;	// 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
++	bool kiss_il2p;		// IL2P framing/FEC on the air
+ 	bool fullduplex;		// KISS 5: no clear-carrier check before keying
+ 	uint8_t persist;
+ 	uint16_t slot_ms;
+diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
+--- a/core/aprs/aprs.c
++++ b/core/aprs/aprs.c
+@@ -45,6 +45,10 @@
+ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+ {
+ 	aprs_cfg_default(c);
++	// The KISS TNC lives in net_flags, not in the APRS record: load it even before the first APRS save.
++	c->kiss = settings_kiss_tnc(s);
++	c->kiss_speed = settings_kiss_speed(s);
++	c->kiss_il2p = settings_kiss_il2p(s);
+ 	if (s->aprs_stored != 1) {
+ 		return;
+ 	}
+@@ -54,7 +58,6 @@
+ 	c->compressed = (f & SETTINGS_APRS_COMPRESSED) != 0;
+ 	c->after_ptt = (f & SETTINGS_APRS_AFTER_PTT) != 0;
+ 	c->boot = (f & SETTINGS_APRS_BOOT) != 0;
+-	c->kiss = settings_kiss_tnc(s);	// the host-port TNC, not an APRS setting
+ 	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
+ 	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
+ 	c->igate = (f2 & SETTINGS_APRS2_IGATE) != 0;
+@@ -90,6 +93,8 @@
+ {
+ 	position_cfg_store(s);
+ 	settings_set_kiss_tnc(s, c->kiss);	// Tools > KISS on USB (settings_t.net_flags)
++	settings_set_kiss_speed(s, c->kiss_speed);
++	settings_set_kiss_il2p(s, c->kiss_il2p);
+ 	s->aprs_flags = (uint8_t)((c->tx_on ? SETTINGS_APRS_TX : 0) | (c->smart ? SETTINGS_APRS_SMART : 0) |
+ 				  (c->compressed ? SETTINGS_APRS_COMPRESSED : 0) |
+ 				  (c->after_ptt ? SETTINGS_APRS_AFTER_PTT : 0) | (c->boot ? SETTINGS_APRS_BOOT : 0) |
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+--- a/core/aprs/aprs_ax25.c
++++ b/core/aprs/aprs_ax25.c
+@@ -1213,6 +1213,8 @@
+ 	job->tones = aprs_s.tones;
+ 	job->nbits = (uint16_t)e.nbits;
+ 	job->kiss = aprs_s.cfg.kiss;
++	job->kiss_speed = aprs_s.cfg.kiss_speed;
++	job->kiss_il2p = aprs_s.cfg.kiss_il2p;
+ 	job->fullduplex = aprs_s.cfg.kiss && aprs_s.tnc_fullduplex;
+ 	job->persist = aprs_s.cfg.kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
+ 	job->slot_ms = aprs_s.cfg.kiss ? aprs_s.tnc_slot_ms : APRS_CSMA_SLOT_MS;
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+--- a/core/ui/ui_svc.h
++++ b/core/ui/ui_svc.h
+@@ -507,8 +507,9 @@
+ 	UI_SET_FM_MDC_WHEN, UI_SET_DSTAR_DPRS,
+ 	UI_SET_VOX_LEVEL, UI_SET_VOX_TAIL_MS,
+ 	UI_SET_P25_TX_OFFSET,
+-	// Tools > KISS on USB: the transparent 1200 baud AFSK TNC on the host port (settings_t.net_flags)
++	// Tools > KISS on USB: the transparent KISS TNC on the host port (settings_t.net_flags)
+ 	UI_SET_KISS_TNC,
++	UI_SET_KISS_SPEED, UI_SET_KISS_IL2P,
+ 	UI_SET_COUNT
+ } ui_setting_t;
+ 
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+--- a/core/ui/ui_svc_storage.c
++++ b/core/ui/ui_svc_storage.c
+@@ -321,6 +321,12 @@
+ 	case UI_SET_KISS_TNC:
+ 		settings_read(&st);
+ 		return settings_kiss_tnc(&st);
++	case UI_SET_KISS_SPEED:
++		settings_read(&st);
++		return settings_kiss_speed(&st);
++	case UI_SET_KISS_IL2P:
++		settings_read(&st);
++		return settings_kiss_il2p(&st);
+ #if CONFIG_DMR_REPLAY
+ 	case UI_SET_DMR_REPLAY:
+ 		return ui_svc_view.dmr.replay_enabled;
+@@ -603,6 +609,18 @@
+ 		settings_end(hal_millis());
+ 		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
+ 		return true;
++	case UI_SET_KISS_SPEED:
++		st = settings_begin();
++		settings_set_kiss_speed(st, value);
++		settings_end(hal_millis());
++		radio_req_reload();
++		return true;
++	case UI_SET_KISS_IL2P:
++		st = settings_begin();
++		settings_set_kiss_il2p(st, value != 0);
++		settings_end(hal_millis());
++		radio_req_reload();
++		return true;
+ #if CONFIG_DMR_REPLAY
+ 	case UI_SET_DMR_REPLAY:
+ 		return (value == 0 || ui_svc_view.dmr.codec) &&
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -7484,32 +7484,70 @@
+ 
+ // ======================= KISS TNC =======================
+ 
+-// Tools > KISS on USB: the transparent TNC's switch and counters. The host owns AX.25; this screen only
+-// shows what the modem has done.
+-static uint16_t kiss_count(void) { return 1; }
++// Tools > KISS on USB: the transparent TNC's mode, switch and counters. The host owns AX.25/IL2P; this screen only
++// chooses what the modem does on the air and shows what it has done.
++static const char *kiss_speed_text(int32_t v)
++{
++	switch (v) {
++	case 1: return TR(KISS_SPEED_2400_QPSK, "2400 QPSK");
++	case 2: return TR(KISS_SPEED_4800_8PSK, "4800 8PSK");
++	default: return TR(KISS_SPEED_1200_AFSK, "1200 AFSK");
++	}
++}
++
++static uint16_t kiss_count(void) { return 3; }
+ 
+ static void kiss_item(uint16_t i, ui_item_t *it)
+ {
+-	if (i != 0) {
+-		return;
+-	}
+-	item_num(it, 1);
+-	str_copy(it->label, sizeof it->label, TR(APRS_LABEL_KISS_ON_USB, "KISS on USB"));
+ 	sbuf_t b;
+-	sb_init(&b, it->value, sizeof it->value);
+-	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++	item_num(it, (uint16_t)(i + 1));
++	switch (i) {
++	case 0:
++		str_copy(it->label, sizeof it->label, TR(APRS_LABEL_KISS_ON_USB, "KISS on USB"));
++		sb_init(&b, it->value, sizeof it->value);
++		sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++		break;
++	case 1:
++		str_copy(it->label, sizeof it->label, TR(KISS_LABEL_SPEED, "Speed"));
++		sb_init(&b, it->value, sizeof it->value);
++		sb_str(&b, kiss_speed_text(ui_svc_setting_get(UI_SET_KISS_SPEED)));
++		break;
++	case 2:
++		str_copy(it->label, sizeof it->label, TR(KISS_LABEL_IL2P, "IL2P"));
++		sb_init(&b, it->value, sizeof it->value);
++		sb_str(&b, ui_svc_setting_get(UI_SET_KISS_IL2P) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++		break;
++	default:
++		break;
++	}
++}
++
++static bool kiss_store(uint8_t id, int32_t value)
++{
++	if (!ui_svc_setting_set(id, value)) {
++		ui_toast(TR(TOAST_SAVE_FAILED, "Couldn't save: try again"));
++		return false;
++	}
++	ui_svc_apply(id, value);
++	ui_dirty();
++	return true;
+ }
+ 
+ static void kiss_select(uint16_t i, bool hold)
+ {
+-	(void)i;
+ 	(void)hold;
+-	int32_t on = !ui_svc_setting_get(UI_SET_KISS_TNC);
+-	if (ui_svc_setting_set(UI_SET_KISS_TNC, on)) {
+-		ui_svc_apply(UI_SET_KISS_TNC, on);
+-		ui_dirty();
+-	} else {
+-		ui_toast(TR(TOAST_SAVE_FAILED, "Couldn't save: try again"));
++	switch (i) {
++	case 0:
++		kiss_store(UI_SET_KISS_TNC, !ui_svc_setting_get(UI_SET_KISS_TNC));
++		break;
++	case 1:
++		kiss_store(UI_SET_KISS_SPEED, (ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) % 3);
++		break;
++	case 2:
++		kiss_store(UI_SET_KISS_IL2P, !ui_svc_setting_get(UI_SET_KISS_IL2P));
++		break;
++	default:
++		break;
+ 	}
+ }
+ 
+@@ -7523,7 +7561,11 @@
+ 	sb_init(&b, t, sizeof t);
+ 	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
+ 	sb_chr(&b, ' ');
++	sb_str(&b, kiss_speed_text(ui_svc_setting_get(UI_SET_KISS_SPEED)));
++	sb_chr(&b, '\n');
+ 	sb_freq(&b, ui_view()->ch.rx_hz);
++	sb_chr(&b, ' ');
++	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_IL2P) ? "IL2P" : "AX.25");
+ 	sb_chr(&b, '\n');
+ 	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
+ 	sb_chr(&b, ' ');

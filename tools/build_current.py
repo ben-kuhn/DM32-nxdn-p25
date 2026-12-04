@@ -328,6 +328,8 @@ def prepare(tree, dstar=False):
 	# The transparent 1200 baud KISS TNC (Tools > KISS on USB): raw AX.25 on the current FM channel, KISS
 	# TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path.
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-transparent-tnc.patch', cwd=tree)
+	# Tools > KISS on USB: speed (1200 AFSK / 2400 QPSK / 4800 8PSK) and IL2P framing, stored in net_flags.
+	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-speed-il2p.patch', cwd=tree)
 	# KISS is the last Tools row: the D-STAR test flows press one more Up to reach D-STAR RX.
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-dstar-test.patch', cwd=tree)
 	# A KISS frame used the current FM channel: restore its receiver directly, not with a full tune() that leaves
