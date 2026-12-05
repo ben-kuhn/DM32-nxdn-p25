@@ -721,7 +721,7 @@
  #if CONFIG_APRS_RX && CONFIG_DMR
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
-@@ -280,10 +280,10 @@
+@@ -280,17 +280,20 @@
  	$(CC) $(CFLAGS) -DHAS_SFR -o $@ $(SFRSRC)
  
  # APRS protocol layers (AX.25, HDLC, AFSK, KISS, formats, NMEA and its satellites, beacon triggers, iGate rules)
@@ -734,16 +734,18 @@
             $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c
  
  aprsTest: aprsTest.c $(APRSLIB) $(NMEALIB) $(wildcard $(CORE)/aprs/*.h)
-@@ -292,6 +292,9 @@
- il2pTest: il2pTest.c $(CORE)/aprs/il2p.c $(CORE)/aprs/il2p.h $(CORE)/aprs/afsk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
- 	$(CC) $(CFLAGS) -o $@ il2pTest.c $(CORE)/aprs/il2p.c $(CORE)/aprs/afsk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c -lm
+ 	$(CC) $(CFLAGS) -o $@ aprsTest.c $(APRSLIB) $(NMEALIB) -lm
  
+-il2pTest: il2pTest.c $(CORE)/aprs/il2p.c $(CORE)/aprs/il2p.h $(CORE)/aprs/afsk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
+-	$(CC) $(CFLAGS) -o $@ il2pTest.c $(CORE)/aprs/il2p.c $(CORE)/aprs/afsk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c -lm
++il2pTest: il2pTest.c $(CORE)/aprs/il2p.c $(CORE)/aprs/il2p.h $(CORE)/aprs/afsk.c $(CORE)/aprs/psk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
++	$(CC) $(CFLAGS) -o $@ il2pTest.c $(CORE)/aprs/il2p.c $(CORE)/aprs/afsk.c $(CORE)/aprs/psk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c -lm
++
 +pskTest: pskTest.c $(CORE)/aprs/psk.c $(CORE)/aprs/psk.h
 +	$(CC) $(CFLAGS) -o $@ pskTest.c $(CORE)/aprs/psk.c
-+
+ 
  # The MDC-1200 burst encoder (multi-mode derivative, core/mdc) and its tones through the 1200 baud modulator
  TESTS   += mdc1200Test
- mdc1200Test: mdc1200Test.c $(CORE)/mdc/mdc1200.c $(CORE)/mdc/mdc1200.h $(APRSLIB) $(CORE)/aprs/afsk.h
 --- /dev/null
 +++ b/tests/host/pskTest.c
 @@ -0,0 +1,86 @@
@@ -833,3 +835,76 @@
 +	fail |= test_speed(2, "4800 8PSK +T/2", t2 / 2, 32);
 +	return fail;
 +}
+--- a/tests/host/il2pTest.c
++++ b/tests/host/il2pTest.c
+@@ -5,6 +5,7 @@
+ #include <stdbool.h>
+ #include "aprs/il2p.h"
+ #include "aprs/afsk.h"
++#include "aprs/psk.h"
+ 
+ static uint8_t want[512];
+ static size_t want_len;
+@@ -109,6 +110,52 @@
+ 	il2p_rec_bit((il2p_rec_t *)ctx, bit);
+ }
+ 
++static void psk_loop_bit(bool bit, void *ctx)
++{
++	(void)ctx;
++	il2p_rec_bit((il2p_rec_t *)ctx, bit);
++}
++
++static int psk_loop(const char *name, uint8_t speed)
++{
++	uint8_t enc[IL2P_MAX_FRAME];
++	size_t n = il2p_encode(want, want_len, true, enc, sizeof enc);
++	if (n == 0 || n + 64 > sizeof enc) {
++		printf("FAIL %s: encode\n", name);
++		return 1;
++	}
++	// 32 bytes of 0x55 give the timing loop a preamble; the first symbol is the phase reference.
++	memmove(enc + 32, enc, n);
++	memset(enc, 0x55, 32);
++	n += 32;
++	memset(enc + n, 0x55, 8);
++	n += 8;
++	static int16_t pcm[40000];
++	psk_mod_t m;
++	psk_mod_init(&m, 8000u, speed, true);
++	size_t total = 0;
++	for (;;) {
++		size_t k = psk_mod(&m, enc, (uint32_t)(n * 8u), 12000, pcm + total, sizeof pcm / sizeof pcm[0] - total);
++		if (k == 0)
++			break;
++		total += k;
++	}
++	il2p_rec_t r;
++	il2p_rec_init(&r, on_frame, NULL);
++	got_count = 0;
++	got_len = 0;
++	psk_demod_t d;
++	psk_demod_init(&d, 8000u, speed, psk_loop_bit, &r);
++	d.next_q += (int64_t)(8000 * 65536 / (speed == 2 ? 1600 : 1200)) / 3;
++	psk_demod(&d, pcm, total);
++	if (!same_frame()) {
++		printf("FAIL %s: PSK frames=%d len=%zu/%zu\n", name, got_count, got_len, want_len);
++		return 1;
++	}
++	printf("PASS %s (%zu samples)\n", name, total);
++	return 0;
++}
++
+ static int afsk_loop(const char *name)
+ {
+ 	uint8_t enc[IL2P_MAX_FRAME];
+@@ -156,7 +203,8 @@
+ 	memcpy(want + 14, info, strlen(info));
+ 	want_len = 14 + strlen(info);
+ 	if (one("type 0 auto FEC", false) || one("type 0 max FEC", true) || correction() ||
+-	    afsk_loop("IL2P over 1200 AFSK"))
++	    afsk_loop("IL2P over 1200 AFSK") ||
++	    psk_loop("IL2P over 2400 QPSK", 1) || psk_loop("IL2P over 4800 8PSK", 2))
+ 		return 1;
+ 	return 0;
+ }
