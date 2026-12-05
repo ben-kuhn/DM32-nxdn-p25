@@ -343,6 +343,9 @@ def prepare(tree, dstar=False):
 	# The KISS UI adds a little call-graph depth: the DMR task's 512-word stack was 24 bytes over in the
 	# YSF-only preset. 544 words keeps the stack check green.
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-dmr-stack.patch', cwd=tree)
+	# 2400 QPSK / 4800 8PSK on 1800 Hz: RRC-shaped V.26B/V.27, a matched filter with early/late timing
+	# recovery and differential detection, driven by the KISS speed menu. IL2P rides on the same bits.
+	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-psk.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
