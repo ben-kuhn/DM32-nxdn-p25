@@ -1,181 +1,303 @@
-# DM32-nxdn-p25 — KISS TNC fork for the Baofeng DM-32UV
+# DM32-nxdn-p25 — firmware and KISS TNC for the Baofeng DM-32UV
 
-This is Ben Kuhn's fork of the DM-32UV multimode firmware. It keeps the
-DMR / P25 / NXDN / M17 / YSF / D-STAR feature set and adds a **transparent
-1200 baud KISS TNC**, together with the RAM, decoder and CI work needed to
-make it fit and ship.
+This is a fork of the DM-32UV multimode firmware. It keeps the DMR, P25,
+NXDN, M17, YSF, D-STAR, FM and AM receive modes, and turns the radio into a
+**transparent KISS packet TNC** on the current FM channel.
 
-## Upstream lineage
+The radio does the packet modem work; your computer runs the packet program.
+The radio itself needs no APRS configuration or callsign; your packet program
+supplies the callsign. No host-side TNC daemon is needed.
 
-This fork stands on two upstream projects:
+> **Experimental firmware.** Keep a backup of your radio before flashing.
+> Transmit only on frequencies you are licensed to use, and only where the
+> repeater or system owner allows it.
 
-- **[RadioFoundry](https://github.com/RadioFoundry/RadioFoundry)** is the
-  open firmware base. This tree builds RadioFoundry at the pinned commit
-  `e89121e9`; the DM-32UV board support, radio state machine, APRS/AX.25
-  engine, digital voice modes and host tools come from there.
-- **[donttellmeimcute/DM32-nxdn-p25](https://github.com/donttellmeimcute/DM32-nxdn-p25)**
-  is the multimode DM-32UV fork maintained by lyra XE1POC. It adds M17,
-  YSF, D-STAR, MDC-1200, the DM32 UI/band work and the APRS/DMR feature
-  set this fork starts from.
-- **This fork**, [ben-kuhn/DM32-nxdn-p25](https://github.com/ben-kuhn/DM32-nxdn-p25),
-  keeps those features and adds the KISS TNC work described below.
+## What you need
 
-Full documentation for the base firmware, its modes and its codeplug
-features lives in the upstream repositories. This README covers what this
-fork changes.
+- A Baofeng DM-32UV.
+- The radio's USB programming cable (the CH340-type cable supplied with the
+  radio; a charge-only USB cable will not work).
+- A Windows, macOS or Linux desktop or laptop.
+- **Chrome or Edge** for the web flasher and codeplug editor. Firefox and
+  Safari do not support the Web Serial connection these tools use.
+- The KISS packet program you want to use on the computer (for example
+  QtTermTCP, BPQ32/LinBPQ, or the Linux AX.25 tools).
 
-## What this fork adds
+## Part 1 — Flash the firmware
 
-### Transparent KISS TNC on the current FM channel
+The firmware image on the release page does **not** contain the proprietary
+AMBE voice codec. The web flasher takes the codec from your own radio during
+the backup, or from a Baofeng stock firmware file you select. The codec never
+leaves your computer.
 
-Open **Menu → Tools → KISS on USB**, tune any FM channel or VFO, and press
-**OK** to turn the TNC on. The radio behaves as a 1200 baud Bell 202 modem:
+### 1. Save your radio first
 
-- raw AX.25 HDLC frames, with **no APRS policy**: any callsign, control
-  field or PID is passed through
-- the **currently selected FM channel**, including repeater offset,
-  bandwidth, power level and CTCSS/DCS tones
-- USB serial at 115200 baud, or TCP port **8001** in USB network mode
-- KISS **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL** are honored
-- `FULLDUPLEX` is accepted but not required
+Before changing anything, make a backup with the web flasher (**Back Up**) or
+with the programming software you normally use. Keep the backup file private:
+it contains your radio's calibration and codec.
 
-While the TNC is on, the radio's APRS side is fully suspended: no APRS
-receive, station list, messages, digipeater, iGate, sonde or APRS
-transmit. The KISS host is the only consumer of received frames.
+If you already have a Baofeng stock firmware file for your model, keep it
+handy. The flasher may ask for it if it cannot read the codec from the radio.
 
-After each KISS transmission the current FM receiver is restored directly,
-not with a full retune, so the radio does not stay deaf through the peer's
-immediate ACK.
+### 2. Download the firmware
 
-### Connected-mode fix: accept 17-byte S-frames
+Download the `.bin` from this fork's
+[Releases](https://github.com/ben-kuhn/DM32-nxdn-p25/releases) page. Do not
+unzip or rename it.
 
-AX.25 supervisory frames (`RR`, `REJ`, `UA`) are **17 bytes**: two address
-fields, the control byte and the FCS, with no PID. The shared HDLC decoder
-required 18 bytes, so every S-frame was dropped before the KISS host saw
-it. I-frames and longer frames decoded, which is why connected-mode
-transfers stalled at the first ACK even though the link looked alive.
+### 3. Put the radio in update mode
 
-The fix is:
+1. Connect the programming cable to the radio and to the computer.
+2. Turn the radio off.
+3. Hold **PTT** and **SK1** together.
+4. While holding both keys, turn the radio on.
+5. The LED turns **green**. Release the keys.
 
-```c
-#define HDLC_FRAME_MIN (2u * AX25_ADDR_BYTES + 1u + 2u)  // 17 bytes, no PID
+The radio is now in its factory update mode. The flasher may also ask you to
+power-cycle the radio instead; follow the step shown on the page. Update mode
+is the reliable fallback.
+
+### 4. Run the web flasher
+
+Open the
+[DM32 Web CPS & Flasher](https://donttellmeimcute.github.io/dm32-web-cps-flasher/)
+in Chrome or Edge.
+
+1. Choose **Baofeng / DM-32UV**.
+2. Choose **Use my own firmware build** (Spanish: **Usar mi propia compilación
+   del firmware**).
+3. Select the `.bin` you downloaded.
+4. Follow the page's steps. It will offer to back up the radio and to use the
+   codec already in the radio or from your stock firmware file.
+5. Press **Install** and wait. **Do not unplug the cable, turn the radio off,
+   or close the browser while it is writing.**
+6. When it finishes, the radio restarts. The flasher shows the installed
+   version and whether DMR voice is ready.
+
+### 5. Check the result
+
+- The flasher shows the installed version, and the radio should start
+  normally.
+- If the flasher reports that DMR voice is not ready, flash again and select
+  your Baofeng stock firmware file when asked for the codec.
+- If the radio does not start, put it back in update mode (PTT + SK1) and
+  flash again. The flasher never writes the bootloader, so a failed install
+  can be recovered.
+
+### If the computer cannot see the radio
+
+- Make sure the radio is in update mode and the LED is green.
+- Use a USB **data** cable, not a charge-only cable.
+- Try another USB port. On Windows, install the CH340/CH341 driver if no COM
+  port appears.
+- Close any other program that may be holding the serial port (the stock CPS,
+  qdmr, a terminal program).
+- On Linux, add your user to the `dialout` group and log out and back in:
+  `sudo usermod -aG dialout "$USER"`.
+
+## Part 2 — Program the radio
+
+"Programming" the radio means loading its **codeplug**: the channels, zones,
+contacts and settings. You can do this with the web codeplug editor, or with
+the radio's own menus.
+
+### Option A — web codeplug editor (recommended)
+
+Use the
+[codeplug editor](https://donttellmeimcute.github.io/dm32-web-cps-flasher/codeplug/)
+in Chrome or Edge.
+
+1. Turn the radio on normally (not in update mode) and connect the cable.
+   Turn **Tools → KISS on USB** off first if the editor cannot connect.
+2. Open the editor and connect to the radio.
+3. **Read** the codeplug from the radio.
+4. Save a copy of the file before you change anything.
+5. Add or edit a **zone** and a **channel** (see the packet channel settings
+   below).
+6. **Write** the codeplug back to the radio.
+7. Read it back once to confirm the channel is there.
+
+The editor can also import and export files, so you can prepare a codeplug
+offline and write it later.
+
+### Option B — the radio's menus
+
+You can also create a channel on the radio itself:
+
+1. Tune the receive frequency in VFO mode.
+2. Open the channel menu and store the VFO to a memory channel.
+3. Set the transmit frequency, mode, bandwidth, power and tone for that
+   channel.
+
+The exact key sequence depends on the firmware menu; the codeplug editor is
+easier for more than one or two channels.
+
+### Settings for a packet channel
+
+Create one FM channel for packet operation:
+
+| Setting | Value |
+|---|---|
+| Channel name | `PACKET` (or the name your group uses) |
+| RX frequency | Your local packet frequency |
+| TX frequency | The same frequency for simplex, or the repeater input |
+| Mode | **FM** |
+| Bandwidth | **12.5 kHz** is a good default; match the other stations |
+| Tone / CTCSS / DCS | **Off**, unless the repeater requires one |
+| Power | As needed; start low and increase if the path is marginal |
+| RX only | On if you only want to receive |
+
+For APRS, use your national APRS frequency (144.390 MHz in North America) and
+check your local band plan. For general packet, use the frequency your group
+or local packet network uses. The radio does not add any APRS policy: your
+computer's packet program builds the AX.25 frames.
+
+### Squelch and audio
+
+- Set the FM squelch **low** (0 or 1) for packet. A high squelch can cut off
+  the start of a weak packet before the TNC hears it.
+- The receiver's discriminator audio is what the TNC uses. The speaker volume
+  does not change the decoded data, but the radio's receiver must be open and
+  on the packet channel.
+- If the channel is noisy, raise the squelch only as far as needed; do not
+  use a level that closes on weak packets.
+
+## Part 3 — Use the KISS TNC
+
+1. Select the FM packet channel.
+2. Open **Menu → Tools → KISS on USB** and press **OK** to turn the TNC on.
+3. The radio is now a KISS TNC on that channel. Its APRS side is suspended
+   while KISS is on.
+4. Connect the computer to the radio and start your packet program.
+
+### Serial connection
+
+The radio appears as a USB serial port at **115200 baud, 8N1, no flow
+control**.
+
+- **Windows:** find the COM port in Device Manager (for example `COM5`).
+- **Linux:** usually `/dev/ttyUSB0`; check with `dmesg` after plugging in.
+- **macOS:** usually `/dev/cu.usbserial-*` or `/dev/cu.wchusbserial*`.
+
+In your packet program, select **KISS**, the serial port and 115200 baud.
+
+### TCP connection (optional)
+
+The radio can also be a USB network adapter. Open **Tools → USB network** and
+switch USB to network mode; the Home screen shows the radio's IP address. KISS
+over TCP is on port **8001**. Use the radio's address (or
+`rfoundry-<your-DMR-ID>.local`) and port 8001 in a KISS client that supports
+TCP.
+
+To go back to serial, open **Tools → USB network** again and choose the serial
+mode, or restart the radio.
+
+### KISS menu settings
+
+Under **Tools → KISS on USB**:
+
+| Setting | What it does |
+|---|---|
+| **Speed** | `1200 AFSK` is the standard, interoperable packet mode. `2400 QPSK` and `4800 8PSK` are faster experimental modes on an 1800 Hz carrier. |
+| **IL2P** | `Off` sends ordinary AX.25 HDLC. `On` adds IL2P framing with Reed–Solomon forward error correction. |
+
+Both ends of a link must use the **same speed** and the **same IL2P setting**.
+1200 AFSK with IL2P off is the combination to use when talking to other packet
+software or a traditional TNC. The 2400/4800 modes need this firmware at both
+ends. IL2P can work with another IL2P-capable TNC when the speed matches.
+
+The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
+through KISS. The defaults are fine for a first test.
+
+### Host program examples
+
+**QtTermTCP** (Windows, Linux, macOS) is the simplest way to try a connection:
+choose a KISS TNC, select the serial port, 115200 baud, then connect to a
+station.
+
+**BPQ32 / LinBPQ** can use the radio as a KISS port for a node or BBS. Configure
+a KISS port on the radio's serial device at 115200 baud.
+
+**Linux AX.25 tools** give a command-line test:
+
+```sh
+sudo kissattach /dev/ttyUSB0 tnc0 115200
+sudo ifconfig tnc0 44.0.0.1 netmask 255.255.255.0 up
+axcall tnc0 N0CALL
 ```
 
-A host regression encodes and decodes a 15-byte AX.25 frame plus FCS and
-checks that the KISS path still receives it.
+The last command connects to the station `N0CALL` through the radio. Use your
+own callsign and a station that is actually on the air. `44.0.0.1` is only an
+example; use an address assigned to you if you connect to a real AX.25
+network.
 
-## Memory work
+## What this fork changes
 
-The DM-32UV has **211,456 bytes** of application RAM, and the full
-five-mode image was already close to that limit. The KISS TNC needs an
-8-frame host window in both directions. The first version grew the APRS
-state by **3,732 bytes**, so the shared pool and buffer tightening below
-were required to get the full image back under the limit.
+- A transparent KISS TNC on the current FM channel: raw AX.25 frames, no APRS
+  policy, the channel's frequency, power, bandwidth and tone.
+- 1200 AFSK, plus experimental 2400 QPSK and 4800 8PSK on 1800 Hz.
+- Optional IL2P framing with Reed–Solomon error correction.
+- The HDLC decoder accepts 17-byte supervisory frames (`RR`, `REJ`, `UA`), so
+  connected-mode transfers no longer stall at the first ACK.
+- After a KISS transmission the receiver is restored directly, so the radio
+  does not stay deaf through the peer's immediate ACK.
+- All of the upstream DMR, P25, NXDN, M17, YSF, D-STAR, FM and AM receive
+  features are retained.
 
-The changes that made it fit:
+## Troubleshooting
 
-- **One shared 8-slot pool for KISS TX and RX.** The separate TX queue and
-  host output ring (`QUEUE_LEN 2`, `OUT_RING 512/256`) were replaced by one
-  `FRAME_POOL 8` of `FRAME_BYTES = KISS_FRAME_MAX + 1`. The link is half
-  duplex: a full mod-8 transmit window and its received counterpart are
-  never in flight at the same time, so one pool serves both directions.
-- **A tighter AFSK transmission buffer.** `TONES_BYTES` went from 512 to
-  480 bytes: a maximum frame, a 300 ms preamble and a 500 ms tail.
+**The flasher does not see the radio.**
+Check update mode (green LED), the cable, the USB port and the browser. Close
+the stock CPS or any other program using the port. On Windows, install the
+CH340 driver.
 
-Results:
+**The radio has no channels after flashing.**
+The installer may not have been able to convert the original codeplug. Restore
+your backup with the web flasher, or open the codeplug editor and write your
+channels.
 
-| Build | Flash | RAM | Free | Task stacks |
-|---|---:|---:|---:|---|
-| KISS test image | 837,508 B | 211,320 B | 136 B | pass |
-| Main release | 818,592 B | 211,224 B | 232 B | pass |
+**The TNC receives nothing.**
+Check the packet channel, the squelch (try 0 or 1), the speed and IL2P
+settings, and that the host program is in KISS mode on the right serial port.
+Make sure the other station is using the same speed and framing.
 
-Two further limits surfaced while packaging the release matrix:
+**The TNC will not transmit.**
+Check that the channel is not RX-only, that the TX frequency is correct, that
+no CTCSS/DCS tone is blocking the repeater, and that the host program is
+actually sending a frame. KISS waits for a clear channel before keying.
 
-- **Full five-mode + Monitor Scan/CW** overflowed RAM by 952 bytes
-  (212,408 / 211,456). The Full P25+NXDN+YSF+M17+D-STAR image cannot carry
-  the experimental modules. Monitor Scan and Morse are now built with
-  **Multimode** and **DMR + FM** only.
-- **NXDN+YSF+M17 without P25** overflowed by 176 bytes. That preset now
-  turns off `CONFIG_DMR_CRC_DIAG` and `CONFIG_GPS_UTM`; it builds at
-  211,072 / 211,456 bytes with all stacks passing.
+**Garbled or missing frames.**
+The usual causes are a speed mismatch (1200 versus 2400/4800), an IL2P
+mismatch, the wrong bandwidth, or too much/too little deviation. Start with
+1200 AFSK, IL2P off, 12.5 kHz, and a low squelch; once that works, try the
+faster modes.
 
-## Build and CI
+**The radio will not start.**
+Put it back in update mode (PTT + SK1) and flash again. The bootloader is not
+changed by a normal install.
 
-The firmware is built from RadioFoundry at the pin plus the patch series in
-[`integration/current`](integration/current):
+## For developers
+
+The firmware is built from the RadioFoundry base at a pinned commit plus the
+patch series in `integration/current`:
 
 ```sh
 python3 tools/build_current.py
 ```
 
-The image is `build/current/build/dm32/rfoundry_dm32.bin`. The build script
-fetches the pinned upstream, applies the patch series, runs the native
-Monitor Scan/Morse checks, and builds the full image with a stack check.
-
-CI:
-
-- [`.github/workflows/firmware.yml`](.github/workflows/firmware.yml) builds
-  every push to `main`, runs the host test suite, packages the full image,
-  the Multimode and DMR + FM variants, the mode presets, manifests and
-  `SHA256SUMS`, then publishes a GitHub release.
-- `.github/workflows/kiss-tnc.yml` on the `kiss-tnc-fw` branch builds the
-  KISS development image and runs the APRS/AX.25/KISS/UI host tests.
-
-The build and release tests caught three non-KISS issues, now fixed on
-`main`:
-
-- translations are synced after the KISS patches move a UI string from
-  `ui_aprs.c` to `ui_menus.c`
-- the full five-mode image no longer offers the RAM-heavy experimental
-  modules
-- the NXDN+YSF+M17 preset trims its diagnostics/UTM features to fit
-
-## Flash
-
-The images never contain the proprietary AMBE codec; the flasher takes it
-from your own radio.
-
-1. Download `rfoundry_dm32-<version>.bin` from the
-   [latest release](../../releases).
-2. Open the **[web flasher](https://donttellmeimcute.github.io/dm32-web-cps-flasher/)**
-   in Chrome or Edge on a desktop/laptop, with the programming cable.
-3. Put the radio in update mode: power it off, hold **PTT + SK1**, power it
-   on, and wait for the green LED.
-4. In the flasher choose **Use my own firmware build** / **Usar mi propia
-   compilación del firmware** and select the `.bin`. Keep the backup it
-   offers.
-5. After it reboots, tune the packet channel in FM and open
-   **Tools → KISS on USB**. **OK** turns the TNC on.
-
-## Radio controls
-
-- `OK` opens the menu; `*` opens the Quick settings tiles.
-- Quick tile **1 Power** cycles the low/default/high levels. Use the
-  channel editor or the CPS for the intermediate M / M+ levels.
-- Quick tile **2 Squelch** sets the FM squelch; this is the radio-wide
-  default on the VFO.
-- **Tools → KISS on USB** toggles the TNC. Turning it off restores the
-  radio's APRS side.
-
-## Validation
-
-- Host: `aprsTest` and `aprsRadioTest` (759 checks) pass, including the
-  S-frame regression; `uiFlowTest`, the digital voice tests, MMDVM, D-STAR,
-  CPS and the full CI matrix pass on `main`.
-- On the radio: a connected-mode transfer through the **KU0HN-10 BBS**
-  (CMS/WL2K) moved 10 KB in each direction with PAT at 100% and a clean
-  disconnect, after the S-frame fix.
-- The current main release was built and verified by CI; its full image is
-  818,592 bytes with SHA-256
-  `357a137fa91ba794bcd69657515124e50c45b5c42a21cc4c7895f44c5907e7ec`.
+The image is `build/current/build/dm32/rfoundry_dm32.bin`. Building needs the
+C-SKY toolchain and network access to fetch the pinned upstream tree. The
+host tests and the full build with stack checks are described in the upstream
+documentation.
 
 ## Credits
 
-- The **RadioFoundry** authors and contributors, for the open firmware base.
-- **lyra XE1POC** and the **donttellmeimcute/DM32-nxdn-p25** contributors,
-  for the multimode DM-32UV work this fork builds on.
-- The DM-32UV and packet radio community, including KU0HN-10 for the BBS
-  used in the connected-mode test.
+- **RadioFoundry** for the open firmware base, board support, radio state
+  machine and APRS/AX.25 engine.
+- **lyra XE1POC** and the **donttellmeimcute/DM32-nxdn-p25** contributors for
+  the multimode DM-32UV work, M17, YSF, D-STAR and the web CPS/flasher.
+- The DM-32UV and packet radio community, including KU0HN-10 for the BBS used
+  in the connected-mode test.
 
 ## License
 
