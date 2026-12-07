@@ -23,7 +23,7 @@ supplies the callsign. No host-side TNC daemon is needed.
   QtTermTCP, BPQ32/LinBPQ, or the Linux AX.25 tools).
 
 ## HTs, Rubber Duck Antennas, and Ground Planes
-A rubber duck antenna is only half of an antenna system.  The other half is the handheld transceiver, the operator touching it, and anything plugged into it—including the USB cable. When running packet at high transmit power or if the USB cable is close to the antenna, RF currents easily couple onto the shield and pull the computer into that ground plane, which often triggers USB disconnects and drops your packet session. To keep links stable, the following options can help:
+A rubber duck antenna is only half of an antenna system.  The other half is the handheld transceiver, the operator touching it, and anything plugged into it—including the USB cable. When running packet at high transmit power or if the USB cable is close to the antenna, RF currents easily couple onto the shield and pull the computer into that ground plane, which can triggers USB disconnects and drop your packet session. To keep links stable, the following options can help:
 - Use an external antenna
 - Route the USB cable away from the antenna or feedline
 - If possible, use low power
