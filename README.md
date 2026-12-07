@@ -18,10 +18,20 @@ supplies the callsign. No host-side TNC daemon is needed.
 - The radio's USB programming cable (the CH340-type cable supplied with the
   radio; a charge-only USB cable will not work).
 - A Windows, macOS or Linux desktop or laptop.
-- **Chrome or Edge** for the web flasher and codeplug editor. Firefox and
-  Safari do not support the Web Serial connection these tools use.
+- **Chrome, Edge, or a recent Firefox** for the web flasher and codeplug editor.  Safari and older versions of Firefox do not support the Web Serial connection these tools use.
 - The KISS packet program you want to use on the computer (for example
   QtTermTCP, BPQ32/LinBPQ, or the Linux AX.25 tools).
+
+## HTs, Rubber Duck Antennas, and Ground Planes
+A rubber duck antenna is only half of an antenna system.  The other half is the handheld transceiver, the operator touching it, and anything plugged into it—including the USB cable. When running packet at high transmit power or if the USB cable is close to the antenna, RF currents easily couple onto the shield and pull the computer into that ground plane, which often triggers USB disconnects and drops your packet session. To keep links stable, the following options can help:
+- Use an external antenna
+- Route the USB cable away from the antenna or feedline
+- If possible, use low power
+- Keep the USB cable short
+- Use a well-shielded cable
+- Add a common-mode choke by winding the cable through toroids
+- Use a USB isolator
+
 
 ## Part 1 — Flash the firmware
 
