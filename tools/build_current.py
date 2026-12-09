@@ -405,6 +405,8 @@ def prepare(tree, dstar=False):
 	# TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path. Includes the 17-byte
 	# S-frame fix, the direct RX restore after a KISS transmission, and the DMR task stack the KISS UI needs.
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-transparent-tnc.patch', cwd=tree)
+	# 2400 QPSK / 4800 8PSK on 1800 Hz, with optional IL2P and Reed-Solomon FEC on the KISS bits.
+	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-speed-il2p.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 

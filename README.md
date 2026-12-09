@@ -2,7 +2,7 @@
 
 This is a fork of the DM-32UV multimode firmware. It keeps the DMR, P25,
 NXDN, M17, YSF, D-STAR, FM and AM receive modes, and turns the radio into a
-**transparent 1200 baud KISS packet TNC** on the current FM channel.
+**transparent KISS packet TNC** on the current FM channel.
 
 The radio does the packet modem work; your computer runs the packet program.
 The radio itself needs no APRS configuration or callsign; your packet program
@@ -176,8 +176,8 @@ computer's packet program builds the AX.25 frames.
 
 1. Select the FM packet channel.
 2. Open **Menu → Tools → KISS on USB** and press **OK** to turn the TNC on.
-3. The radio is now a 1200 baud Bell 202 KISS TNC on that channel. Its APRS
-   side is suspended while KISS is on.
+3. The radio is now a KISS TNC on that channel. Its APRS side is suspended
+   while KISS is on.
 4. Connect the computer to the radio and start your packet program.
 
 ### Serial connection
@@ -202,12 +202,22 @@ TCP.
 To go back to serial, open **Tools → USB network** again and choose the serial
 mode, or restart the radio.
 
-### KISS settings
+### KISS menu settings
 
-This image has one modem setting: **1200 baud Bell 202 AFSK**, the standard
-packet mode. Use 1200 baud in the host program. The host sets **TXDELAY**,
-**PERSIST**, **SLOTTIME** and **TXTAIL** through KISS; the defaults are fine
-for a first test.
+Under **Tools → KISS on USB**:
+
+| Setting | What it does |
+|---|---|
+| **Speed** | `1200 AFSK` is the standard, interoperable packet mode. `2400 QPSK` and `4800 8PSK` are faster experimental modes on an 1800 Hz carrier. |
+| **IL2P** | `Off` sends ordinary AX.25 HDLC. `On` adds IL2P framing with Reed–Solomon forward error correction. |
+
+Both ends of a link must use the **same speed** and the **same IL2P setting**.
+1200 AFSK with IL2P off is the combination to use when talking to other packet
+software or a traditional TNC. The 2400/4800 modes need this firmware at both
+ends. IL2P can work with another IL2P-capable TNC when the speed matches.
+
+The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
+through KISS. The defaults are fine for a first test.
 
 ### Host program examples
 
@@ -233,19 +243,16 @@ network.
 
 ## What this fork changes
 
-- A transparent KISS TNC on the current FM channel: raw AX.25 frames at 1200
-  baud Bell 202, no APRS policy, the channel's frequency, power, bandwidth and
-  tone.
+- A transparent KISS TNC on the current FM channel: raw AX.25 frames, no APRS
+  policy, the channel's frequency, power, bandwidth and tone.
+- 1200 AFSK, plus experimental 2400 QPSK and 4800 8PSK on 1800 Hz.
+- Optional IL2P framing with Reed–Solomon error correction.
 - The HDLC decoder accepts 17-byte supervisory frames (`RR`, `REJ`, `UA`), so
   connected-mode transfers no longer stall at the first ACK.
 - After a KISS transmission the receiver is restored directly, so the radio
   does not stay deaf through the peer's immediate ACK.
 - All of the upstream DMR, P25, NXDN, M17, YSF, D-STAR, FM and AM receive
   features are retained.
-
-A development branch also carries experimental 2400 QPSK / 4800 8PSK and
-IL2P framing. Those modes are not part of this image and need on-air
-validation before they are merged.
 
 ## Troubleshooting
 
@@ -260,9 +267,9 @@ your backup with the web flasher, or open the codeplug editor and write your
 channels.
 
 **The TNC receives nothing.**
-Check the packet channel, the squelch (try 0 or 1), and that the host program
-is in KISS mode at 1200 baud on the right serial port. Make sure the other
-station is using 1200 baud Bell 202.
+Check the packet channel, the squelch (try 0 or 1), the speed and IL2P
+settings, and that the host program is in KISS mode on the right serial port.
+Make sure the other station is using the same speed and framing.
 
 **The TNC will not transmit.**
 Check that the channel is not RX-only, that the TX frequency is correct, that
@@ -270,9 +277,10 @@ no CTCSS/DCS tone is blocking the repeater, and that the host program is
 actually sending a frame. KISS waits for a clear channel before keying.
 
 **Garbled or missing frames.**
-The usual causes are the wrong bandwidth or too much/too little deviation, and
-on receive a squelch that closes on weak packets. Start with 12.5 kHz and a
-low squelch.
+The usual causes are a speed mismatch (1200 versus 2400/4800), an IL2P
+mismatch, the wrong bandwidth, or too much/too little deviation. Start with
+1200 AFSK, IL2P off, 12.5 kHz, and a low squelch; once that works, try the
+faster modes.
 
 **The radio will not start.**
 Put it back in update mode (PTT + SK1) and flash again. The bootloader is not
