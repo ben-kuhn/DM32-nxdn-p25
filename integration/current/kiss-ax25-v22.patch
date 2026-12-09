@@ -1,0 +1,48 @@
+diff --git a/core/aprs/ax25.h b/core/aprs/ax25.h
+index 9ac1b9f..637db75 100644
+--- a/core/aprs/ax25.h
++++ b/core/aprs/ax25.h
+@@ -17,7 +17,8 @@
+ #define AX25_CONTROL_UI		0x03
+ #define AX25_PID_NONE		0xF0	// no layer 3
+ // Header (destination, source, 8 digipeaters), control, PID, information field; without the FCS
+-#define AX25_FRAME_MAX		(AX25_ADDR_BYTES * (2 + AX25_MAX_DIGIS) + 2 + AX25_INFO_MAX)
++// two addresses + 8 digis, a two-byte modulo-128 control, a PID, and the info field (AX.25 v2.2)
++#define AX25_FRAME_MAX		(AX25_ADDR_BYTES * (2 + AX25_MAX_DIGIS) + 3 + AX25_INFO_MAX)
+ #define AX25_TNC2_MAX		(10 * (2 + AX25_MAX_DIGIS + 2) + AX25_INFO_MAX + 2)
+ 
+ typedef struct {
+diff --git a/tests/host/aprsTest.c b/tests/host/aprsTest.c
+index d9bbbdc..50097b0 100644
+--- a/tests/host/aprsTest.c
++++ b/tests/host/aprsTest.c
+@@ -164,6 +164,29 @@ static void test_hdlc(void)
+ 		}
+ 	}
+ 	CHECK(got == sizeof sf && same, "S-frame decode got %zu", got);
++
++	// AX.25 v2.2: a modulo-128 I-frame with a 256-byte information field is 329 bytes
++	// (two addresses and 8 digis = 70, two-byte control, PID, 256 info). It must fit the
++	// HDLC buffer, or the KISS host's largest v2.2 frame is truncated.
++	CHECK(AX25_FRAME_MAX >= 329, "v2.2 max frame %u", (unsigned)AX25_FRAME_MAX);
++	uint8_t big[AX25_FRAME_MAX];
++	for (size_t i = 0; i < sizeof big; i++)
++		big[i] = (uint8_t)(i * 7u + 1u);
++	static uint8_t btones[800];
++	hdlc_enc_init(&e, btones, sizeof btones);
++	CHECK(hdlc_enc_flags(&e, 4) && hdlc_enc_frame(&e, big, sizeof big) && hdlc_enc_flags(&e, 2),
++	      "v2.2 frame encode");
++	hdlc_dec_init(&d);
++	got = 0;
++	same = false;
++	for (uint32_t i = 0; i < e.nbits; i++) {
++		size_t k = hdlc_dec_bit(&d, hdlc_tone_bit(btones, i));
++		if (k) {
++			got = k;
++			same = k == sizeof big && memcmp(d.buf, big, k) == 0;
++		}
++	}
++	CHECK(got == sizeof big && same, "v2.2 frame decode got %zu", got);
+ 	// a flipped bit fails the FCS
+ 	hdlc_dec_init(&d);
+ 	tones[10] ^= 0x10;

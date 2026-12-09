@@ -405,6 +405,8 @@ def prepare(tree, dstar=False):
 	# TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path. Includes the 17-byte
 	# S-frame fix, the direct RX restore after a KISS transmission, and the DMR task stack the KISS UI needs.
 	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-transparent-tnc.patch', cwd=tree)
+	# AX.25 v2.2: a modulo-128 I-frame with the full 256-byte information field is 329 bytes.
+	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-ax25-v22.patch', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
