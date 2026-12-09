@@ -1,5 +1,3 @@
-diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
-index 1805681..16d888f 100644
 --- a/boards/dm32/freertos_board.h
 +++ b/boards/dm32/freertos_board.h
 @@ -12,7 +12,11 @@
@@ -15,11 +13,9 @@ index 1805681..16d888f 100644
  #else
  // Smaller digital-mode sets can use larger task frames after LTO.
  // Add space for those stacks while keeping the same heap headroom.
-diff --git a/core/aprs/afsk.c b/core/aprs/afsk.c
-index 783d8d0..414db31 100644
 --- a/core/aprs/afsk.c
 +++ b/core/aprs/afsk.c
-@@ -58,6 +58,28 @@ size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t
+@@ -58,6 +58,28 @@
  	return n;
  }
  
@@ -48,7 +44,7 @@ index 783d8d0..414db31 100644
  // Hysteresis on the normalized difference, in 1/256 (13 = 0.05)
  // The high passed path's corner, two first-order stages. A one-bit correlator is short and its passband wide, so
  // audio under the tones (a receiver's hum, sub-audible tone residue) leaks into the mark correlator. A radio heard
-@@ -106,6 +128,16 @@ bool afsk_demod_init(afsk_demod_t *d, uint32_t rate, afsk_frame_fn fn, void *ctx
+@@ -106,6 +128,16 @@
  	return true;
  }
  
@@ -65,7 +61,7 @@ index 783d8d0..414db31 100644
  // |(i, q)| within about 3 %: max(M, 7/8 M + 1/2 m) of the larger and smaller part
  static uint32_t mag(int32_t i, int32_t q)
  {
-@@ -170,9 +202,14 @@ static void path_sample(afsk_demod_t *d, afsk_path_t *p, int32_t x, int32_t cm,
+@@ -170,9 +202,14 @@
  		if (p == &d->path[0]) {
  			d->bits++;
  		}
@@ -83,7 +79,7 @@ index 783d8d0..414db31 100644
  		}
  	}
  	if (mark != p->last_mark) {
-@@ -191,6 +228,11 @@ static void sample(afsk_demod_t *d, int16_t s)
+@@ -191,6 +228,11 @@
  	d->ph_space += d->inc_space;
  	d->samples++;
  	path_sample(d, &d->path[0], s, cm, sm, cs, ss);
@@ -95,11 +91,9 @@ index 783d8d0..414db31 100644
  	afsk_path_t *h = &d->path[1];
  	int32_t x = s;
  	for (int k = 0; k < 2; k++) {
-diff --git a/core/aprs/afsk.h b/core/aprs/afsk.h
-index f120e53..346587f 100644
 --- a/core/aprs/afsk.h
 +++ b/core/aprs/afsk.h
-@@ -37,6 +37,9 @@ size_t afsk_mod(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp
+@@ -37,6 +37,9 @@
  // The same with other tones at 1200 baud (MDC-1200: mark 1200 Hz, space 1800 Hz). afsk_mod is this with Bell 202's
  size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp, uint16_t mark_hz,
  		    uint16_t space_hz, int16_t *out, size_t max);
@@ -109,7 +103,7 @@ index f120e53..346587f 100644
  
  // A frame the demodulator found (FCS good): bytes without the FCS
  typedef void (*afsk_frame_fn)(const uint8_t *frame, size_t n, void *ctx);
-@@ -68,12 +71,17 @@ typedef struct {
+@@ -68,12 +71,17 @@
  	uint32_t last_at;		// sample count when it was delivered
  	afsk_frame_fn fn;
  	void *ctx;
@@ -127,22 +121,20 @@ index f120e53..346587f 100644
  void afsk_demod(afsk_demod_t *d, const int16_t *s, size_t n);
  // The HDLC decoders' frames with a bad FCS and aborts, summed over the paths
  uint32_t afsk_demod_fcs_errors(const afsk_demod_t *d);
-diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
-index a0fa659..12778e0 100644
 --- a/core/aprs/aprs.c
 +++ b/core/aprs/aprs.c
-@@ -45,6 +45,10 @@ void aprs_cfg_default(aprs_cfg_t *c)
+@@ -45,6 +45,10 @@
  static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
  {
  	aprs_cfg_default(c);
 +	// The KISS TNC lives in net_flags, not in the APRS record: load it even before the first APRS save.
 +	c->kiss = settings_kiss_tnc(s);
 +	c->kiss_speed = settings_kiss_speed(s);
-+	c->kiss_il2p = settings_kiss_il2p(s);
++	c->kiss_fec = settings_kiss_fec(s);
  	if (s->aprs_stored != 1) {
  		return;
  	}
-@@ -54,7 +58,6 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+@@ -54,7 +58,6 @@
  	c->compressed = (f & SETTINGS_APRS_COMPRESSED) != 0;
  	c->after_ptt = (f & SETTINGS_APRS_AFTER_PTT) != 0;
  	c->boot = (f & SETTINGS_APRS_BOOT) != 0;
@@ -150,42 +142,38 @@ index a0fa659..12778e0 100644
  	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
  	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
  	c->rx_mute = (f2 & SETTINGS_APRS2_RX_MUTE) != 0;
-@@ -92,6 +95,8 @@ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
+@@ -92,6 +95,8 @@
  {
  	position_cfg_store(s);
  	settings_set_kiss_tnc(s, c->kiss);	// Tools > KISS on USB (settings_t.net_flags)
 +	settings_set_kiss_speed(s, c->kiss_speed);
-+	settings_set_kiss_il2p(s, c->kiss_il2p);
++	settings_set_kiss_fec(s, c->kiss_fec);
  	s->aprs_flags = (uint8_t)((c->tx_on ? SETTINGS_APRS_TX : 0) | (c->smart ? SETTINGS_APRS_SMART : 0) |
  				  (c->compressed ? SETTINGS_APRS_COMPRESSED : 0) |
  				  (c->after_ptt ? SETTINGS_APRS_AFTER_PTT : 0) | (c->boot ? SETTINGS_APRS_BOOT : 0) |
-diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
-index 615da74..918aabd 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
-@@ -66,6 +66,8 @@ typedef struct {
+@@ -66,6 +66,8 @@
  	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
  	uint32_t dmr_dst;	// destination ID (private call)
  	bool kiss;		// the transparent KISS TNC is on (Tools > KISS on USB; settings_t.net_flags)
 +	uint8_t kiss_speed;	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
-+	bool kiss_il2p;		// KISS framing/FEC is IL2P, not AX.25 HDLC
++	uint8_t kiss_fec;		// KISS FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P
  	bool to_is;		// our beacons to APRS-IS through the host helper
  	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
  	bool rx_mute;		// silence the speaker on that frequency
-@@ -179,6 +181,8 @@ typedef struct {
+@@ -179,6 +181,8 @@
  	const uint8_t *tones;
  	uint16_t nbits;
  	bool kiss;
 +	uint8_t kiss_speed;	// 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
-+	bool kiss_il2p;		// IL2P framing/FEC on the air
++	uint8_t kiss_fec;		// FEC on the air: 0 = AX.25, 1 = FX.25, 2 = IL2P
  	bool fullduplex;		// KISS 5: no clear-carrier check before keying
  	uint8_t persist;
  	uint16_t slot_ms;
-diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 649c6fa..f35af37 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
-@@ -908,6 +908,23 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
+@@ -908,6 +908,29 @@
  	aprs_rx_frame(frame, n, aprs_s.now);
  }
  
@@ -194,6 +182,12 @@ index 649c6fa..f35af37 100644
 +{
 +	(void)ctx;
 +	il2p_rec_bit(&aprs_s.il2p, bit);
++}
++
++static void fx25_bit(bool bit, void *ctx)
++{
++	(void)ctx;
++	fx25_rec_bit(&aprs_s.fx25, bit);
 +}
 +
 +// The PSK demodulator's bits without IL2P: the tone decisions (NRZI is still in them, as AFSK's)
@@ -209,7 +203,7 @@ index 649c6fa..f35af37 100644
  #if CONFIG_DUAL_WATCH
  #define RX_PACKET_GAP_MS	75u	// bridge a board audio half and the radio poll, and cover closing flags
  #define RX_PACKET_MAX_MS	3000u	// a maximum stuffed AX.25 frame takes under 2.65 s at 1200 baud
-@@ -976,9 +993,12 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
+@@ -976,9 +999,12 @@
  			aprs_s.rx_peak = m;
  		}
  	}
@@ -224,11 +218,13 @@ index 649c6fa..f35af37 100644
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
  			if (!aprs_s.rx_packet_seen || now_ms - aprs_s.rx_packet_last_ms >= RX_PACKET_GAP_MS) {
  				aprs_s.rx_packet_ms = now_ms;
-@@ -1041,11 +1061,14 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1041,11 +1067,16 @@
  	bool own = rx_by_board();
  	bool sonde = !aprs_s.cfg.kiss && r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
-+	bool il2p = !sonde && aprs_s.cfg.kiss && aprs_s.cfg.kiss_il2p;
++	uint8_t fec = !sonde && aprs_s.cfg.kiss ? aprs_s.cfg.kiss_fec : 0;
++	bool il2p = fec == 2;
++	bool fx25 = fec == 1;
 +	uint8_t speed = !sonde && aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
 +	bool psk = speed != 0;
  	// In KISS TNC mode the demodulator follows the current FM channel/VFO; otherwise only the APRS frequency.
@@ -236,63 +232,83 @@ index 649c6fa..f35af37 100644
  			     (aprs_s.cfg.kiss || r->rx_hz == aprs_rx_freq()));
 -	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde ||
 -	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
-+	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde || aprs_s.rx_il2p != il2p ||
++	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde || aprs_s.rx_fec != fec ||
 +	    aprs_s.rx_psk != psk || aprs_s.rx_speed != speed || (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
  	if (!want) {
  		aprs_rx_stop();
-@@ -1061,7 +1084,21 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1061,7 +1092,25 @@
  			aprs_s.scope_count = 0;
  			UNLOCK();
  		}
 -		aprs_s.rx_running = sonde || afsk_demod_init(&aprs_s.demod, own ? h->rx_rate_hz : 8000u, demod_frame, NULL);
 +		uint32_t rate = own ? h->rx_rate_hz : 8000u;
 +		if (psk) {
-+			psk_demod_init(&aprs_s.psk, rate, speed, il2p ? il2p_bit : psk_hdlc_bit, NULL);
-+			if (!il2p)
++			psk_demod_init(&aprs_s.psk, rate, speed,
++				il2p ? il2p_bit : fx25 ? fx25_bit : psk_hdlc_bit, NULL);
++			if (fec == 0)
 +				hdlc_dec_init(&aprs_s.psk_hdlc);
 +			aprs_s.rx_running = true;
 +		} else {
 +			aprs_s.rx_running = il2p ? afsk_demod_init_raw(&aprs_s.demod, rate, il2p_bit, NULL) :
++				fx25 ? afsk_demod_init_raw(&aprs_s.demod, rate, fx25_bit, NULL) :
 +				sonde || afsk_demod_init(&aprs_s.demod, rate, demod_frame, NULL);
 +		}
 +		aprs_s.rx_psk = psk;
 +		aprs_s.rx_speed = speed;
-+		aprs_s.rx_il2p = il2p;
++		aprs_s.rx_fec = fec;
 +		if (il2p)
 +			il2p_rec_init(&aprs_s.il2p, demod_frame, NULL);
++		else if (fx25)
++			fx25_rec_init(&aprs_s.fx25, demod_frame, NULL);
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1177,6 +1214,39 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1177,6 +1226,55 @@
  		UNLOCK();
  		return false;
  	}
-+	if (aprs_s.cfg.kiss && aprs_s.cfg.kiss_il2p) {
-+		// IL2P framing: the radio wraps the AX.25 frame, adds the Reed-Solomon FEC and hands the bits
-+		// to the selected modem (1200 AFSK, or 2400/4800 PSK through tx_start_psk).
++	uint8_t fec = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_fec : 0;
++	if (aprs_s.cfg.kiss && fec != 0) {
++		// FEC framing: the radio wraps the AX.25 frame and hands the bits to the selected modem
++		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
++		// output with the first bit in bit 7, so the raw path and the PSK modulator use MSB first.
 +		uint8_t slot = aprs_s.txq[aprs_s.tx_head];
-+		size_t n = il2p_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, false, aprs_s.tones,
-+				       sizeof aprs_s.tones - 8u);
-+		if (n == 0) {
-+			queue_drop(1);
-+			aprs_s.v.rf_failed++;
-+			aprs_changed();
-+			UNLOCK();
-+			return false;
++		size_t nbits;
++		if (fec == 2) {
++			size_t n = il2p_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, false, aprs_s.tones,
++					       sizeof aprs_s.tones - 8u);
++			if (n == 0) {
++				queue_drop(1);
++				aprs_s.v.rf_failed++;
++				aprs_changed();
++				UNLOCK();
++				return false;
++			}
++			memset(aprs_s.tones + n, 0x55, 8);
++			nbits = (n + 8u) * 8u;
++		} else {
++			nbits = fx25_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, aprs_s.tones,
++					    sizeof aprs_s.tones * 8u);
++			if (nbits == 0) {
++				queue_drop(1);
++				aprs_s.v.rf_failed++;
++				aprs_changed();
++				UNLOCK();
++				return false;
++			}
++			memset(aprs_s.tones + nbits / 8u, 0x55, 8);
++			nbits += 64u;
 +		}
-+		// A short idle tail: the demodulator loses the last symbol when the carrier stops.
-+		memset(aprs_s.tones + n, 0x55, 8);
-+		n += 8;
 +		aprs_s.taken = 1;
 +		job->hz = aprs_cfg_freq(&aprs_s.cfg);
 +		job->narrow = aprs_s.cfg.narrow;
 +		job->level = APRS_LEVEL_DEFAULT;
 +		job->tones = aprs_s.tones;
-+		job->nbits = (uint16_t)(n * 8u);
++		job->nbits = (uint16_t)nbits;
 +		job->kiss = true;
 +		job->kiss_speed = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
-+		job->kiss_il2p = true;
++		job->kiss_fec = fec;
 +		job->fullduplex = aprs_s.tnc_fullduplex;
 +		job->persist = aprs_s.tnc_persist;
 +		job->slot_ms = aprs_s.tnc_slot_ms;
@@ -304,39 +320,39 @@ index 649c6fa..f35af37 100644
  	uint8_t txdelay = aprs_s.cfg.kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
  	uint16_t tail = aprs_s.cfg.kiss ?
  		hdlc_flags_for_ms((uint16_t)(aprs_s.tnc_txtail * 10u), AFSK_BAUD, 1u) : TAIL_FLAGS;
-@@ -1224,6 +1294,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1224,6 +1322,8 @@
  	job->tones = aprs_s.tones;
  	job->nbits = (uint16_t)e.nbits;
  	job->kiss = aprs_s.cfg.kiss;
 +	job->kiss_speed = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
-+	job->kiss_il2p = aprs_s.cfg.kiss_il2p;
++	job->kiss_fec = 0;
  	job->fullduplex = aprs_s.cfg.kiss && aprs_s.tnc_fullduplex;
  	job->persist = aprs_s.cfg.kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
  	job->slot_ms = aprs_s.cfg.kiss ? aprs_s.tnc_slot_ms : APRS_CSMA_SLOT_MS;
-diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
-index 0d92ab8..298ff1f 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
-@@ -15,7 +15,9 @@
+@@ -15,7 +15,10 @@
  #include "aprs/aprs_igate.h"	// the digipeater modes are a setting
  #if CONFIG_APRS_AFSK
  #include "aprs/afsk.h"
 +#include "aprs/il2p.h"
  #include "aprs/kiss.h"
 +#include "aprs/psk.h"
++#include "aprs/fx25.h"
  
  #define TONES_BYTES	480		// one transmission: a max frame, 300 ms preamble and 500 ms tail
  // One 8-slot pool for both directions: the link is half duplex, so a full mod-8 host window and its received
-@@ -56,6 +58,8 @@ typedef struct {
+@@ -56,6 +59,9 @@
  	uint8_t taken;		// frames in the transmission under way
  	uint32_t rf_next_ms;	// no transmission before
  	uint8_t tones[TONES_BYTES];
 +	il2p_rec_t il2p;		// IL2P receive state (the KISS TNC's framing)
-+	bool rx_il2p;		// the receiver demodulates raw bits into il2p, not AFSK/HDLC
++	fx25_rec_t fx25;		// FX.25 receive state (the KISS TNC's framing)
++	uint8_t rx_fec;		// receive FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P
  	struct {
  		bool active;
  		char to[AX25_CALL_LEN + 4];
-@@ -86,6 +90,10 @@ typedef struct {
+@@ -86,6 +92,10 @@
  	uint8_t nmsg;
  	aprs_dedup_t dedup_gate, dedup_digi, dedup_is;
  	afsk_demod_t demod;
@@ -347,9 +363,530 @@ index 0d92ab8..298ff1f 100644
  	bool rx_running;
  	uint16_t rx_peak;
  	int16_t scope_samples[APRS_SCOPE_SAMPLES];
-diff --git a/core/aprs/il2p.c b/core/aprs/il2p.c
-new file mode 100644
-index 0000000..f9dee8f
+--- /dev/null
++++ b/core/aprs/fx25.c
+@@ -0,0 +1,480 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// FX.25: AX.25 with Reed-Solomon FEC. The frame structure and correlation tags are the
++// standard FX.25 ones (Direwolf's fx25_init.c and the FX.25 0.01 draft); the GF(256) and
++// Berlekamp-Massey/Chien/Forney decoder are the usual Karn RS(255,k) routines, integer only.
++#include "aprs/fx25.h"
++#include "aprs/ax25.h"
++#include <string.h>
++#ifdef FX25_DEBUG
++#include <stdio.h>
++#endif
++
++#define FX25_A0		255	// log(0) in the index tables
++#define FX25_FCR	1
++#define FX25_PRIM	1
++
++typedef struct {
++	uint64_t value;		// 64-bit tag, sent least significant bit first
++	uint16_t data;		// transmitted data bytes
++	uint8_t nroots;		// check bytes
++} fx25_tag_t;
++
++static const fx25_tag_t tags[] = {
++	{ 0xB74DB7DF8A532F3EULL, 255, 16 },	// RS(255,239)
++	{ 0x26FF60A600CC8FDEULL, 144, 16 },	// RS(144,128)
++	{ 0xC7DC0508F3D9B09EULL,  80, 16 },	// RS(80,64)
++	{ 0x8F056EB4369660EEULL,  48, 16 },	// RS(48,32)
++	{ 0x6E260B1AC5835FAEULL, 255, 32 },	// RS(255,223)
++	{ 0xFF94DC634F1CFF4EULL, 160, 32 },	// RS(160,128)
++	{ 0x1EB7B9CDBC09C00EULL,  96, 32 },	// RS(96,64)
++	{ 0xDBF869BD2DBB1776ULL,  64, 32 },	// RS(64,32)
++	{ 0x3ADB0C13DEAE2836ULL, 255, 64 },	// RS(255,191)
++	{ 0xAB69DB6A543188D6ULL, 192, 64 },	// RS(192,128)
++	{ 0x4A4ABEC4A724B796ULL, 128, 64 },	// RS(128,64)
++};
++
++#define N_TAGS	(sizeof tags / sizeof tags[0])
++
++// --- GF(256), primitive polynomial 0x11d, generator 2. index[0] is 255, as the RS code expects.
++
++static uint8_t gf_exp[512];
++static uint8_t gf_log[256];
++static bool gf_ready;
++
++static void gf_init(void)
++{
++	if (gf_ready)
++		return;
++	int x = 1;
++	gf_log[0] = FX25_A0;
++	for (int i = 0; i < 255; i++) {
++		gf_exp[i] = (uint8_t)x;
++		gf_log[x] = (uint8_t)i;
++		x <<= 1;
++		if (x & 0x100)
++			x ^= 0x11d;
++	}
++	for (int i = 255; i < 512; i++)
++		gf_exp[i] = gf_exp[i - 255];
++	gf_ready = true;
++}
++
++static int modnn(int x)
++{
++	while (x >= FX25_BLOCK) {
++		x -= FX25_BLOCK;
++		x = (x >> 8) + (x & 0xff);
++	}
++	return x;
++}
++
++// Generator polynomial from its roots, in index form as the systematic encoder wants it.
++static void rs_generator(uint8_t *g, int nroots)
++{
++	g[0] = 1;
++	for (int i = 0, root = FX25_FCR * FX25_PRIM; i < nroots; i++, root += FX25_PRIM) {
++		g[i + 1] = 1;
++		for (int j = i; j > 0; j--) {
++			if (g[j] != 0)
++				g[j] = (uint8_t)(g[j - 1] ^ gf_exp[modnn(gf_log[g[j]] + root)]);
++			else
++				g[j] = g[j - 1];
++		}
++		g[0] = gf_exp[modnn(gf_log[g[0]] + root)];
++	}
++	for (int i = 0; i <= nroots; i++)
++		g[i] = gf_log[g[i]];
++}
++
++// Systematic parity, high order first.
++static void rs_encode(const uint8_t *data, int k, int nroots, uint8_t *parity)
++{
++	static uint8_t gen[FX25_MAX_CHECK + 1];
++	static uint8_t bb[FX25_MAX_CHECK];
++	rs_generator(gen, nroots);
++	memset(bb, 0, nroots);
++	for (int i = 0; i < k; i++) {
++		uint8_t fb = gf_log[data[i] ^ bb[0]];
++		if (fb != FX25_A0) {
++			for (int j = 1; j < nroots; j++)
++				bb[j] ^= gf_exp[modnn(fb + gen[nroots - j])];
++		}
++		memmove(&bb[0], &bb[1], (size_t)(nroots - 1));
++		bb[nroots - 1] = fb != FX25_A0 ? gf_exp[modnn(fb + gen[0])] : 0;
++	}
++	memcpy(parity, bb, (size_t)nroots);
++}
++
++// Correct up to nroots/2 errors in place. Returns the number corrected, or -1.
++// No erasures: FX.25's tag already found the block.
++static int rs_decode(uint8_t *data, int nroots)
++{
++	static uint8_t lambda[FX25_MAX_CHECK + 1], b[FX25_MAX_CHECK + 1], t[FX25_MAX_CHECK + 1];
++	static uint8_t omega[FX25_MAX_CHECK + 1], root[FX25_MAX_CHECK], reg[FX25_MAX_CHECK + 1];
++	static uint8_t loc[FX25_MAX_CHECK], s[FX25_MAX_CHECK];
++	int i, j, r, k, q, tmp, num1, num2, den, discr_r;
++	int deg_lambda, deg_omega, count, el, syn_error;
++
++	gf_init();
++	for (i = 0; i < nroots; i++)
++		s[i] = data[0];
++	for (j = 1; j < FX25_BLOCK; j++) {
++		for (i = 0; i < nroots; i++) {
++			if (s[i] == 0)
++				s[i] = data[j];
++			else
++				s[i] = (uint8_t)(data[j] ^ gf_exp[modnn(gf_log[s[i]] + (FX25_FCR + i) * FX25_PRIM)]);
++		}
++	}
++	syn_error = 0;
++	for (i = 0; i < nroots; i++) {
++		syn_error |= s[i];
++		s[i] = gf_log[s[i]];
++	}
++	if (!syn_error)
++		return 0;
++
++	memset(&lambda[1], 0, (size_t)nroots);
++	lambda[0] = 1;
++	for (i = 0; i <= nroots; i++)
++		b[i] = gf_log[lambda[i]];
++
++	r = 0;
++	el = 0;
++	while (++r <= nroots) {
++		discr_r = 0;
++		for (i = 0; i < r; i++) {
++			if (lambda[i] != 0 && s[r - i - 1] != FX25_A0)
++				discr_r ^= gf_exp[modnn(gf_log[lambda[i]] + s[r - i - 1])];
++		}
++		discr_r = gf_log[discr_r];
++		if (discr_r == FX25_A0) {
++			memmove(&b[1], b, (size_t)nroots);
++			b[0] = FX25_A0;
++		} else {
++			t[0] = lambda[0];
++			for (i = 0; i < nroots; i++) {
++				t[i + 1] = b[i] != FX25_A0 ?
++					(uint8_t)(lambda[i + 1] ^ gf_exp[modnn(discr_r + b[i])]) : lambda[i + 1];
++			}
++			if (2 * el <= r - 1) {
++				el = r - el;
++				for (i = 0; i <= nroots; i++) {
++					b[i] = lambda[i] == 0 ? FX25_A0 :
++						(uint8_t)modnn(gf_log[lambda[i]] - discr_r + FX25_BLOCK);
++				}
++			} else {
++				memmove(&b[1], b, (size_t)nroots);
++				b[0] = FX25_A0;
++			}
++			memcpy(lambda, t, (size_t)(nroots + 1));
++		}
++	}
++
++	deg_lambda = 0;
++	for (i = 0; i <= nroots; i++) {
++		lambda[i] = gf_log[lambda[i]];
++		if (lambda[i] != FX25_A0)
++			deg_lambda = i;
++	}
++	memcpy(&reg[1], &lambda[1], (size_t)nroots);
++	count = 0;
++	for (i = 1, k = FX25_PRIM - 1; i <= FX25_BLOCK; i++, k = modnn(k + FX25_PRIM)) {
++		q = 1;
++		for (j = deg_lambda; j > 0; j--) {
++			if (reg[j] != FX25_A0) {
++				reg[j] = (uint8_t)modnn(reg[j] + j);
++				q ^= gf_exp[reg[j]];
++			}
++		}
++		if (q != 0)
++			continue;
++		root[count] = (uint8_t)i;
++		loc[count] = (uint8_t)k;
++		if (++count == deg_lambda)
++			break;
++	}
++	if (deg_lambda != count)
++		return -1;
++
++	deg_omega = 0;
++	for (i = 0; i < nroots; i++) {
++		tmp = 0;
++		j = deg_lambda < i ? deg_lambda : i;
++		for (; j >= 0; j--) {
++			if (s[i - j] != FX25_A0 && lambda[j] != FX25_A0)
++				tmp ^= gf_exp[modnn(s[i - j] + lambda[j])];
++		}
++		if (tmp != 0)
++			deg_omega = i;
++		omega[i] = gf_log[tmp];
++	}
++	omega[nroots] = FX25_A0;
++
++	for (j = count - 1; j >= 0; j--) {
++		num1 = 0;
++		for (i = deg_omega; i >= 0; i--) {
++			if (omega[i] != FX25_A0)
++				num1 ^= gf_exp[modnn(omega[i] + i * root[j])];
++		}
++		num2 = gf_exp[modnn(root[j] * (FX25_FCR - 1) + FX25_BLOCK)];
++		den = 0;
++		for (i = (deg_lambda < nroots - 1 ? deg_lambda : nroots - 1) & ~1; i >= 0; i -= 2) {
++			if (lambda[i + 1] != FX25_A0)
++				den ^= gf_exp[modnn(lambda[i + 1] + i * root[j])];
++		}
++		if (den == 0)
++			return -1;
++		if (num1 != 0) {
++			data[loc[j]] ^= gf_exp[modnn(gf_log[num1] + gf_log[num2] + FX25_BLOCK - gf_log[den])];
++		}
++	}
++	return count;
++}
++
++// --- Encoder ---
++
++static void put_lsb(uint8_t *out, size_t *len, bool bit)
++{
++	if (bit)
++		out[*len >> 3] |= (uint8_t)(1u << (*len & 7u));
++	(*len)++;
++}
++
++// Bit-stuff the frame plus FCS, flag to flag, and pad with flags to the 239-byte data area.
++static size_t stuff_frame(const uint8_t *frame, size_t len, uint16_t fcs, uint8_t *out)
++{
++	size_t olen = 0;
++	int ones = 0;
++
++	memset(out, 0, FX25_MAX_DATA);
++	out[0] = 0x7e;
++	olen = 8;
++	for (size_t i = 0; i < len + 2; i++) {
++		uint8_t v = i < len ? frame[i] : i == len ? (uint8_t)fcs : (uint8_t)(fcs >> 8);
++		for (int b = 0; b < 8; b++) {
++			bool bit = (v >> b) & 1u;
++			put_lsb(out, &olen, bit);
++			if (bit) {
++				if (++ones == 5) {
++					put_lsb(out, &olen, false);
++					ones = 0;
++				}
++			} else {
++				ones = 0;
++			}
++		}
++	}
++	for (int b = 0; b < 8; b++)
++		put_lsb(out, &olen, (0x7e >> b) & 1u);
++	size_t used = (olen + 7u) / 8u;
++	uint8_t mask = 1;
++	while (olen < FX25_MAX_DATA * 8u) {
++		put_lsb(out, &olen, (0x7e & mask) != 0);
++		mask = (uint8_t)((mask << 1) | (mask >> 7));
++	}
++	return used;
++}
++
++static void put_msb(uint8_t *out, size_t *len, bool bit)
++{
++	if (bit)
++		out[*len >> 3] |= (uint8_t)(0x80u >> (*len & 7u));
++	(*len)++;
++}
++
++size_t fx25_encode(const uint8_t *frame, size_t len, uint8_t *bits, size_t max_bits)
++{
++	static uint8_t data[FX25_MAX_DATA];
++	static uint8_t block[FX25_BLOCK];
++	static uint8_t check[FX25_MAX_CHECK];
++
++	if (len == 0 || len + 2 > FX25_MAX_DATA)
++		return 0;
++	gf_init();
++	uint16_t fcs = ax25_fcs(frame, len);
++	size_t dlen = stuff_frame(frame, len, fcs, data);
++
++	const fx25_tag_t *tag = NULL;
++	unsigned best = 0xffffffffu;
++	for (size_t i = 0; i < N_TAGS; i++) {
++		if (tags[i].data >= dlen) {
++			unsigned total = tags[i].data + tags[i].nroots;
++			if (total < best) {
++				best = total;
++				tag = &tags[i];
++			}
++		}
++	}
++	if (tag == NULL)
++		return 0;
++#ifdef FX25_DEBUG
++	printf("fx25 encode: frame=%zu stuffed=%zu tag=%016llx data=%u nroots=%u\n",
++	       len, dlen, (unsigned long long)tag->value, tag->data, tag->nroots);
++#endif
++
++	size_t nbits = 64u + ((size_t)tag->data + tag->nroots) * 8u;
++	if (nbits > max_bits)
++		return 0;
++
++	memset(block, 0, sizeof block);
++	memcpy(block, data, tag->data);
++	rs_encode(block, FX25_BLOCK - tag->nroots, tag->nroots, check);
++	memcpy(block + FX25_BLOCK - tag->nroots, check, tag->nroots);
++
++	memset(bits, 0, (nbits + 7u) / 8u);
++	size_t pos = 0;
++	for (int k = 0; k < 8; k++) {
++		uint8_t v = (uint8_t)(tag->value >> (8 * k));
++		for (int b = 0; b < 8; b++)
++			put_msb(bits, &pos, (v >> b) & 1u);
++	}
++	for (int i = 0; i < tag->data; i++) {
++		for (int b = 0; b < 8; b++)
++			put_msb(bits, &pos, (data[i] >> b) & 1u);
++	}
++	for (int i = 0; i < tag->nroots; i++) {
++		for (int b = 0; b < 8; b++)
++			put_msb(bits, &pos, (check[i] >> b) & 1u);
++	}
++	return pos;
++}
++
++// --- Decoder ---
++
++static int popcount64(uint64_t x)
++{
++	int n = 0;
++	while (x != 0) {
++		x &= x - 1;
++		n++;
++	}
++	return n;
++}
++
++static int tag_match(uint64_t v)
++{
++	for (size_t i = 0; i < N_TAGS; i++) {
++		if (popcount64(v ^ tags[i].value) <= 8)
++			return (int)i;
++	}
++	return -1;
++}
++
++// Remove the HDLC stuffing and the surrounding flags from the RS data part.
++static size_t unstuff(const uint8_t *pin, size_t n, uint8_t *out)
++{
++	uint8_t pat = 0, acc = 0;
++	int olen = 0;
++	size_t flen = 0;
++
++	if (n == 0 || pin[0] != 0x7e)
++		return 0;
++	while (n > 0 && *pin == 0x7e) {
++		pin++;
++		n--;
++	}
++	for (size_t i = 0; i < n; i++) {
++		uint8_t v = pin[i];
++		for (int b = 0; b < 8; b++) {
++			bool bit = (v >> b) & 1u;
++			pat = (uint8_t)((pat >> 1) | (bit ? 0x80u : 0));
++			if (pat == 0xfe)
++				return 0;
++			if (bit) {
++				acc = (uint8_t)((acc >> 1) | 0x80u);
++			} else {
++				if (pat == 0x7e)
++					return olen == 7 ? flen : 0;
++				if ((pat >> 2) == 0x1f)
++					continue;
++				acc >>= 1;
++			}
++			if (++olen == 8) {
++				olen = 0;
++				out[flen++] = acc;
++			}
++		}
++	}
++	return 0;
++}
++
++static void process_block(fx25_rec_t *r)
++{
++	const fx25_tag_t *tag = &tags[r->ctag];
++	int derr = rs_decode(r->block, tag->nroots);
++#ifdef FX25_DEBUG
++	printf("fx25 process tag=%u rs=%d\n", r->ctag, derr);
++#endif
++	if (derr < 0)
++		return;
++	size_t n = unstuff(r->block, tag->data, r->frame);
++#ifdef FX25_DEBUG
++	printf("fx25 unstuff=%zu first=%02x\n", n, n ? r->frame[0] : 0);
++#endif
++	if (n < 2)
++		return;
++	uint16_t fcs = (uint16_t)(r->frame[n - 2] | (r->frame[n - 1] << 8));
++#ifdef FX25_DEBUG
++	printf("fx25 fcs got=%04x want=%04x\n", fcs, ax25_fcs(r->frame, n - 2));
++#endif
++	if (fcs != ax25_fcs(r->frame, n - 2))
++		return;
++	if (r->fn != NULL)
++		r->fn(r->frame, n - 2, r->ctx);
++}
++
++void fx25_rec_init(fx25_rec_t *r, fx25_frame_fn fn, void *ctx)
++{
++	memset(r, 0, sizeof *r);
++	r->fn = fn;
++	r->ctx = ctx;
++}
++
++void fx25_rec_bit(fx25_rec_t *r, bool bit)
++{
++	switch (r->state) {
++	case 0:
++		r->accum = (r->accum >> 1) | (bit ? 0x8000000000000000ULL : 0);
++		int t = tag_match(r->accum);
++#ifdef FX25_DEBUG
++		if (t >= 0)
++			printf("fx25 tag match %d accum=%016llx\n", t, (unsigned long long)r->accum);
++#endif
++		if (t >= 0) {
++			r->ctag = (uint8_t)t;
++			r->dlen = 0;
++			r->clen = 0;
++			r->imask = 1;
++			memset(r->block, 0, sizeof r->block);
++			r->state = 1;
++		}
++		break;
++	case 1:
++		if (bit)
++			r->block[r->dlen] |= r->imask;
++		r->imask <<= 1;
++		if (r->imask == 0) {
++			r->imask = 1;
++			if (++r->dlen >= tags[r->ctag].data)
++				r->state = 2;
++		}
++		break;
++	case 2:
++		if (bit)
++			r->block[FX25_BLOCK - tags[r->ctag].nroots + r->clen] |= r->imask;
++		r->imask <<= 1;
++		if (r->imask == 0) {
++			r->imask = 1;
++			if (++r->clen >= tags[r->ctag].nroots) {
++				process_block(r);
++				r->state = 0;
++				r->accum = 0;
++			}
++		}
++		break;
++	default:
++		r->state = 0;
++		break;
++	}
++}
+--- /dev/null
++++ b/core/aprs/fx25.h
+@@ -0,0 +1,38 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// FX.25 forward error correction: an AX.25 frame inside a 64-bit correlation tag and a
++// Reed-Solomon block. The host still sends ordinary KISS AX.25 frames; the radio wraps and
++// unwraps them when the KISS FEC setting is FX.25.
++#ifndef RFOUNDRY_FX25_H
++#define RFOUNDRY_FX25_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++#define FX25_MAX_DATA	239	// the largest transmitted data part (RS(255,239))
++#define FX25_MAX_CHECK	64	// the largest check part (RS(255,191))
++#define FX25_BLOCK	255
++
++// Encode an AX.25 frame (without its FCS) into a packed bit stream, first bit in bit 7 of
++// each byte, as the raw AFSK and PSK modulators send it. Returns the number of bits, or 0
++// when the frame is too long for one FX.25 block or the output does not fit.
++size_t fx25_encode(const uint8_t *frame, size_t len, uint8_t *bits, size_t max_bits);
++
++typedef void (*fx25_frame_fn)(const uint8_t *frame, size_t n, void *ctx);
++
++typedef struct {
++	uint64_t accum;
++	uint16_t dlen, clen;
++	uint8_t imask;
++	uint8_t ctag;
++	uint8_t state;
++	uint8_t block[FX25_BLOCK];
++	uint8_t frame[FX25_MAX_DATA];
++	fx25_frame_fn fn;
++	void *ctx;
++} fx25_rec_t;
++
++void fx25_rec_init(fx25_rec_t *r, fx25_frame_fn fn, void *ctx);
++void fx25_rec_bit(fx25_rec_t *r, bool bit);
++
++#endif
 --- /dev/null
 +++ b/core/aprs/il2p.c
 @@ -0,0 +1,506 @@
@@ -859,9 +1396,6 @@ index 0000000..f9dee8f
 +		il2p_byte(r, r->byte);
 +	}
 +}
-diff --git a/core/aprs/il2p.h b/core/aprs/il2p.h
-new file mode 100644
-index 0000000..0e702b5
 --- /dev/null
 +++ b/core/aprs/il2p.h
 @@ -0,0 +1,53 @@
@@ -918,9 +1452,6 @@ index 0000000..0e702b5
 +void il2p_rec_bit(il2p_rec_t *r, bool bit);
 +
 +#endif
-diff --git a/core/aprs/psk.c b/core/aprs/psk.c
-new file mode 100644
-index 0000000..7159652
 --- /dev/null
 +++ b/core/aprs/psk.c
 @@ -0,0 +1,344 @@
@@ -1268,9 +1799,6 @@ index 0000000..7159652
 +	while (n--)
 +		sample(d, *s++);
 +}
-diff --git a/core/aprs/psk.h b/core/aprs/psk.h
-new file mode 100644
-index 0000000..2954241
 --- /dev/null
 +++ b/core/aprs/psk.h
 @@ -0,0 +1,78 @@
@@ -1352,11 +1880,9 @@ index 0000000..2954241
 +void psk_demod(psk_demod_t *d, const int16_t *s, size_t n);
 +
 +#endif
-diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
-index 84a5252..7ecf106 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
-@@ -6666,8 +6666,21 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -6666,8 +6666,21 @@
  		if (now_ms - sm->aprs_ms < APRS_KEYUP_MS) {
  			return;
  		}
@@ -1365,11 +1891,11 @@ index 84a5252..7ecf106 100644
 +		bool started;
 +		if (sm->aprs_job.kiss_speed != 0) {
 +			// PSK spends two or three bits a symbol, so the frame's bits are the modulator's input;
-+			// IL2P's are MSB first in each byte, HDLC's tone bits LSB first.
++			// IL2P and FX.25 pack MSB first, HDLC's tone bits are LSB first.
 +			started = board.afsk->tx_start_psk != NULL &&
 +				  board.afsk->tx_start_psk(sm->aprs_job.tones, sm->aprs_job.nbits, sm->aprs_job.level,
-+							   sm->aprs_job.kiss_speed, sm->aprs_job.kiss_il2p);
-+		} else if (sm->aprs_job.kiss_il2p) {
++							   sm->aprs_job.kiss_speed, sm->aprs_job.kiss_fec != 0);
++		} else if (sm->aprs_job.kiss_fec != 0) {
 +			started = board.afsk->tx_start_raw != NULL &&
 +				  board.afsk->tx_start_raw(sm->aprs_job.tones, sm->aprs_job.nbits, sm->aprs_job.level);
 +		} else {
@@ -1380,21 +1906,21 @@ index 84a5252..7ecf106 100644
  			aprs_rf_end(sm, APRS_RF_NO_AFSK, now_ms);
  			return;
  		}
-diff --git a/core/settings/settings.h b/core/settings/settings.h
-index 7043043..3fb4a1a 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
-@@ -444,6 +444,9 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -444,6 +444,11 @@
  #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
  #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
  #define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
 +#define SETTINGS_NET_KISS_SPEED		0x30u	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
 +#define SETTINGS_NET_KISS_SPEED_SHIFT	4
 +#define SETTINGS_NET_KISS_IL2P		0x40u	// the KISS TNC uses IL2P framing/FEC, not AX.25 HDLC
++#define SETTINGS_NET_KISS_FX25		0x80u	// the KISS TNC uses FX.25 framing/FEC
++#define SETTINGS_NET_KISS_FEC		0xC0u	// both FEC bits: 0 = AX.25, 0x40 = IL2P, 0x80 = FX.25
  
  // The transparent KISS TNC (Tools > KISS on USB): one port, 1200 baud Bell 202 AFSK on the current FM channel. The
  // host owns AX.25; the radio only frames and modulates. Kept in net_flags so settings_t stays 460 bytes.
-@@ -453,6 +456,22 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
+@@ -453,6 +458,29 @@
  	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
  				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
  }
@@ -1408,20 +1934,25 @@ index 7043043..3fb4a1a 100644
 +	s->net_flags = (uint8_t)((s->net_flags & ~SETTINGS_NET_KISS_SPEED) |
 +				 ((speed & 3u) << SETTINGS_NET_KISS_SPEED_SHIFT));
 +}
-+static inline bool settings_kiss_il2p(const settings_t *s) { return (s->net_flags & SETTINGS_NET_KISS_IL2P) != 0; }
-+static inline void settings_set_kiss_il2p(settings_t *s, bool on)
++// KISS FEC: 0 = plain AX.25, 1 = FX.25, 2 = IL2P
++static inline uint8_t settings_kiss_fec(const settings_t *s)
 +{
-+	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_IL2P :
-+				      s->net_flags & ~SETTINGS_NET_KISS_IL2P);
++	uint8_t f = s->net_flags & SETTINGS_NET_KISS_FEC;
++	return f == SETTINGS_NET_KISS_IL2P ? 2 : f == SETTINGS_NET_KISS_FX25 ? 1 : 0;
 +}
++static inline void settings_set_kiss_fec(settings_t *s, uint8_t fec)
++{
++	s->net_flags = (uint8_t)((s->net_flags & ~SETTINGS_NET_KISS_FEC) |
++		(fec == 2 ? SETTINGS_NET_KISS_IL2P : fec == 1 ? SETTINGS_NET_KISS_FX25 : 0));
++}
++static inline bool settings_kiss_il2p(const settings_t *s) { return settings_kiss_fec(s) == 2; }
++static inline void settings_set_kiss_il2p(settings_t *s, bool on) { settings_set_kiss_fec(s, on ? 2 : 0); }
  // settings_t.rs_flags
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
-diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index b70dd2a..8e1bd91 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -7912,32 +7912,70 @@ static bool mixed_rx_start(void)
+@@ -7912,32 +7912,79 @@
  
  // ======================= KISS TNC =======================
  
@@ -1438,16 +1969,25 @@ index b70dd2a..8e1bd91 100644
 +	default: return TR(KISS_SPEED_1200_AFSK, "1200 AFSK");
 +	}
 +}
-+
-+static uint16_t kiss_count(void) { return 3; }
  
- static void kiss_item(uint16_t i, ui_item_t *it)
+-static void kiss_item(uint16_t i, ui_item_t *it)
++static const char *kiss_fec_text(int32_t v)
  {
 -	if (i != 0) {
 -		return;
--	}
++	switch (v) {
++	case 1: return "FX.25";
++	case 2: return "IL2P";
++	default: return TR(VALUE_OFF, "Off");
+ 	}
 -	item_num(it, 1);
 -	str_copy(it->label, sizeof it->label, TR(APRS_LABEL_KISS_ON_USB, "KISS on USB"));
++}
++
++static uint16_t kiss_count(void) { return 3; }
++
++static void kiss_item(uint16_t i, ui_item_t *it)
++{
  	sbuf_t b;
 -	sb_init(&b, it->value, sizeof it->value);
 -	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
@@ -1464,9 +2004,9 @@ index b70dd2a..8e1bd91 100644
 +		sb_str(&b, kiss_speed_text(ui_svc_setting_get(UI_SET_KISS_SPEED)));
 +		break;
 +	case 2:
-+		str_copy(it->label, sizeof it->label, TR(KISS_LABEL_IL2P, "IL2P"));
++		str_copy(it->label, sizeof it->label, TR(KISS_LABEL_FEC, "FEC"));
 +		sb_init(&b, it->value, sizeof it->value);
-+		sb_str(&b, ui_svc_setting_get(UI_SET_KISS_IL2P) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
++		sb_str(&b, kiss_fec_text(ui_svc_setting_get(UI_SET_KISS_FEC)));
 +		break;
 +	default:
 +		break;
@@ -1502,14 +2042,14 @@ index b70dd2a..8e1bd91 100644
 +		kiss_store(UI_SET_KISS_SPEED, (ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) % 3);
 +		break;
 +	case 2:
-+		kiss_store(UI_SET_KISS_IL2P, !ui_svc_setting_get(UI_SET_KISS_IL2P));
++		kiss_store(UI_SET_KISS_FEC, (ui_svc_setting_get(UI_SET_KISS_FEC) + 1) % 3);
 +		break;
 +	default:
 +		break;
  	}
  }
  
-@@ -7951,7 +7989,11 @@ static const char *kiss_body(void)
+@@ -7951,7 +7998,11 @@
  	sb_init(&b, t, sizeof t);
  	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  	sb_chr(&b, ' ');
@@ -1517,40 +2057,36 @@ index b70dd2a..8e1bd91 100644
 +	sb_chr(&b, '\n');
  	sb_freq(&b, ui_view()->ch.rx_hz);
 +	sb_chr(&b, ' ');
-+	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_IL2P) ? "IL2P" : "AX.25");
++	sb_str(&b, kiss_fec_text(ui_svc_setting_get(UI_SET_KISS_FEC)));
  	sb_chr(&b, '\n');
  	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
  	sb_chr(&b, ' ');
-diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index 5af5d2f..f25bfe7 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
-@@ -515,6 +515,7 @@ typedef enum {
+@@ -515,6 +515,7 @@
  	UI_SET_POS_YSF_CALLS,
  	// Tools > KISS on USB: the transparent AFSK/PSK TNC on the host port (settings_t.net_flags)
  	UI_SET_KISS_TNC,
-+	UI_SET_KISS_SPEED, UI_SET_KISS_IL2P,
++	UI_SET_KISS_SPEED, UI_SET_KISS_FEC,
  	UI_SET_COUNT
  } ui_setting_t;
  
-diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index 6c3fc10..b2b1b49 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -336,6 +336,12 @@ int32_t ui_svc_setting_get(uint8_t id)
+@@ -336,6 +336,12 @@
  	case UI_SET_KISS_TNC:
  		settings_read(&st);
  		return settings_kiss_tnc(&st);
 +	case UI_SET_KISS_SPEED:
 +		settings_read(&st);
 +		return settings_kiss_speed(&st);
-+	case UI_SET_KISS_IL2P:
++	case UI_SET_KISS_FEC:
 +		settings_read(&st);
-+		return settings_kiss_il2p(&st);
++		return settings_kiss_fec(&st);
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -619,6 +625,18 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -619,6 +625,18 @@
  		settings_end(hal_millis());
  		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
  		return true;
@@ -1560,20 +2096,18 @@ index 6c3fc10..b2b1b49 100644
 +		settings_end(hal_millis());
 +		radio_req_reload();
 +		return true;
-+	case UI_SET_KISS_IL2P:
++	case UI_SET_KISS_FEC:
 +		st = settings_begin();
-+		settings_set_kiss_il2p(st, value != 0);
++		settings_set_kiss_fec(st, (uint8_t)value);
 +		settings_end(hal_millis());
 +		radio_req_reload();
 +		return true;
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
-diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
-index 140ac04..2a9e56d 100644
 --- a/hal/hal_afsk.h
 +++ b/hal/hal_afsk.h
-@@ -26,6 +26,12 @@ typedef struct {
+@@ -26,6 +26,12 @@
  	// is false. False when it can't (the transmitter not keyed in FM, already sending)
  	bool (*tx_start)(const uint8_t *tones, uint16_t nbits, uint16_t baud, uint16_t mark_hz, uint16_t space_hz,
  			 uint8_t level);
@@ -1586,8 +2120,6 @@ index 140ac04..2a9e56d 100644
  	// Still sending
  	bool (*tx_busy)(void);
  	// Stop (early or after the end) and give the transmitter its microphone back; the core unkeys after this
-diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
-index dc9a1a0..2acbf8e 100644
 --- a/platform/hrc7000/hrc_afsk.c
 +++ b/platform/hrc7000/hrc_afsk.c
 @@ -21,6 +21,7 @@
@@ -1598,7 +2130,7 @@ index dc9a1a0..2acbf8e 100644
  #endif
  
  static hrc7000_t *modem;
-@@ -37,12 +38,15 @@ void hrc_afsk_attach(hrc7000_t *m, const hrc_afsk_board_t *b)
+@@ -37,12 +38,15 @@
  #define DRAIN_TICKS	8u	// after the last chunk: 16 ms for what the FIFO still holds
  
  static afsk_mod_t mod;
@@ -1614,7 +2146,7 @@ index dc9a1a0..2acbf8e 100644
  static bool done;
  static uint8_t drain;
  static bool irq_set;
-@@ -59,7 +63,9 @@ static void fill(void)
+@@ -59,7 +63,9 @@
  			if (done) {
  				return;
  			}
@@ -1625,7 +2157,7 @@ index dc9a1a0..2acbf8e 100644
  			if (n == 0) {
  				done = true;
  				return;
-@@ -106,22 +112,11 @@ static bool route(bool on)
+@@ -106,22 +112,11 @@
  	return true;
  }
  
@@ -1650,7 +2182,7 @@ index dc9a1a0..2acbf8e 100644
  	done = false;
  	pending = false;
  	drain = 0;
-@@ -136,6 +131,54 @@ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark,
+@@ -136,6 +131,54 @@
  	return true;
  }
  
@@ -1705,7 +2237,7 @@ index dc9a1a0..2acbf8e 100644
  static bool tx_busy(void)
  {
  	return busy;
-@@ -189,6 +232,8 @@ static void rx_stop(void)
+@@ -189,6 +232,8 @@
  const hal_afsk_t hrc_afsk = {
  #if CONFIG_APRS_AFSK
  	.tx_start = tx_start,
@@ -1714,20 +2246,18 @@ index dc9a1a0..2acbf8e 100644
  	.tx_busy = tx_busy,
  	.tx_stop = tx_stop,
  #endif
-diff --git a/tests/host/Makefile b/tests/host/Makefile
-index 1f6e390..04915e0 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
-@@ -280,15 +280,21 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
+@@ -280,15 +280,24 @@
  	$(CC) $(CFLAGS) -DHAS_SFR -o $@ $(SFRSRC)
  
  # APRS protocol layers (AX.25, HDLC, AFSK, KISS, formats, NMEA and its satellites, beacon triggers, iGate rules)
 -TESTS   += aprsTest
-+TESTS   += aprsTest il2pTest pskTest
++TESTS   += aprsTest il2pTest pskTest fx25Test
  NMEALIB := $(CORE)/position/nmea.c $(CORE)/position/nmea_sky.c
  POSLIB  := $(CORE)/position/position.c $(NMEALIB)
 -APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
-+APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/psk.c $(CORE)/aprs/il2p.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
++APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/psk.c $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
             $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c
  
  aprsTest: aprsTest.c $(APRSLIB) $(NMEALIB) $(wildcard $(CORE)/aprs/*.h)
@@ -1739,12 +2269,197 @@ index 1f6e390..04915e0 100644
 +pskTest: pskTest.c $(CORE)/aprs/psk.c $(CORE)/aprs/psk.h
 +	$(CC) $(CFLAGS) -o $@ pskTest.c $(CORE)/aprs/psk.c
 +
++fx25Test: fx25Test.c $(CORE)/aprs/fx25.c $(CORE)/aprs/fx25.h $(CORE)/aprs/ax25.c $(CORE)/aprs/afsk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/psk.c
++	$(CC) $(CFLAGS) -o $@ fx25Test.c $(CORE)/aprs/fx25.c $(CORE)/aprs/ax25.c $(CORE)/aprs/afsk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/psk.c
++
  # The MDC-1200 burst encoder (multi-mode derivative, core/mdc) and its tones through the 1200 baud modulator
  TESTS   += mdc1200Test
  mdc1200Test: mdc1200Test.c $(CORE)/mdc/mdc1200.c $(CORE)/mdc/mdc1200.h $(APRSLIB) $(CORE)/aprs/afsk.h
-diff --git a/tests/host/il2pTest.c b/tests/host/il2pTest.c
-new file mode 100644
-index 0000000..a1df39b
+--- /dev/null
++++ b/tests/host/fx25Test.c
+@@ -0,0 +1,182 @@
++// FX.25 codec and the 1200 AFSK / 2400 QPSK / 4800 8PSK bit paths.
++#include <stdio.h>
++#include <string.h>
++#include <stdbool.h>
++#include "aprs/ax25.h"
++#include "aprs/fx25.h"
++#include "aprs/afsk.h"
++#include "aprs/psk.h"
++
++static uint8_t want[512];
++static size_t want_len;
++static uint8_t got[512];
++static size_t got_len;
++static int got_count;
++
++static void on_frame(const uint8_t *frame, size_t n, void *ctx)
++{
++	(void)ctx;
++	got_count++;
++	got_len = n;
++	if (n <= sizeof got)
++		memcpy(got, frame, n);
++}
++
++static int make_frame(size_t info_len)
++{
++	ax25_frame_t f;
++	memset(&f, 0, sizeof f);
++	if (!ax25_addr_parse("APRS", 4, &f.dst) || !ax25_addr_parse("N0CALL-1", 8, &f.src))
++		return 0;
++	f.control = 0x03;
++	f.pid = 0xf0;
++	static uint8_t info[AX25_INFO_MAX];
++	for (size_t i = 0; i < info_len; i++)
++		info[i] = (uint8_t)('A' + (i % 26));
++	f.info = info;
++	f.info_len = (uint16_t)info_len;
++	want_len = ax25_encode(&f, want, sizeof want);
++	return want_len != 0;
++}
++
++static void feed_bits(fx25_rec_t *r, const uint8_t *bits, size_t nbits)
++{
++	got_count = 0;
++	got_len = 0;
++	for (size_t i = 0; i < nbits; i++)
++		fx25_rec_bit(r, ((bits[i >> 3] >> (7 - (i & 7))) & 1u) != 0);
++}
++
++static int check(const char *name)
++{
++	if (got_count == 1 && got_len == want_len && memcmp(got, want, want_len) == 0) {
++		printf("PASS %s\n", name);
++		return 0;
++	}
++	printf("FAIL %s: frames=%d len=%zu/%zu\n", name, got_count, got_len, want_len);
++	return 1;
++}
++
++static int codec(const char *name, size_t info_len)
++{
++	if (!make_frame(info_len))
++		return 1;
++	static uint8_t bits[FX25_MAX_DATA + FX25_MAX_CHECK + 8 + 1];
++	size_t n = fx25_encode(want, want_len, bits, sizeof bits * 8);
++	if (n == 0) {
++		printf("FAIL %s: encode\n", name);
++		return 1;
++	}
++	fx25_rec_t r;
++	fx25_rec_init(&r, on_frame, NULL);
++	feed_bits(&r, bits, n);
++	return check(name);
++}
++
++static int tag_errors(void)
++{
++	if (!make_frame(40))
++		return 1;
++	static uint8_t bits[FX25_MAX_DATA + FX25_MAX_CHECK + 8 + 1];
++	size_t n = fx25_encode(want, want_len, bits, sizeof bits * 8);
++	if (n == 0)
++		return 1;
++	bits[0] ^= 0x03;
++	bits[1] ^= 0x18;
++	fx25_rec_t r;
++	fx25_rec_init(&r, on_frame, NULL);
++	feed_bits(&r, bits, n);
++	return check("tag with three bit errors");
++}
++
++static int rs_errors(void)
++{
++	if (!make_frame(60))
++		return 1;
++	static uint8_t bits[FX25_MAX_DATA + FX25_MAX_CHECK + 8 + 1];
++	size_t n = fx25_encode(want, want_len, bits, sizeof bits * 8);
++	if (n == 0)
++		return 1;
++	bits[8 + 10] ^= 0xff;	// the first data byte after the 8-byte tag
++	bits[8 + 14] ^= 0xff;
++	fx25_rec_t r;
++	fx25_rec_init(&r, on_frame, NULL);
++	feed_bits(&r, bits, n);
++	return check("two RS symbol errors");
++}
++
++static void fx25_bit(bool bit, void *ctx)
++{
++	fx25_rec_bit((fx25_rec_t *)ctx, bit);
++}
++
++static int afsk_loop(void)
++{
++	if (!make_frame(80))
++		return 1;
++	static uint8_t bits[FX25_MAX_DATA + FX25_MAX_CHECK + 8 + 1];
++	size_t n = fx25_encode(want, want_len, bits, sizeof bits * 8);
++	if (n == 0)
++		return 1;
++	// A tail lets the AFSK clock emit the last check bit; the decoder ignores it.
++	for (int i = 0; i < 8; i++)
++		bits[(n + 7) / 8 + i] = 0x55;
++	size_t total_bits = n + 64;
++	static int16_t pcm[40000];
++	afsk_mod_t m;
++	afsk_mod_init(&m, 8000u);
++	size_t samples = afsk_mod_raw(&m, bits, (uint32_t)total_bits, 12000, pcm, sizeof pcm / sizeof pcm[0]);
++	fx25_rec_t r;
++	fx25_rec_init(&r, on_frame, NULL);
++	afsk_demod_t d;
++	if (!afsk_demod_init_raw(&d, 8000u, fx25_bit, &r)) {
++		printf("FAIL AFSK init\n");
++		return 1;
++	}
++	got_count = 0;
++	got_len = 0;
++	afsk_demod(&d, pcm, samples);
++	return check("FX.25 over 1200 AFSK");
++}
++
++static int psk_loop(uint8_t speed, const char *name)
++{
++	if (!make_frame(80))
++		return 1;
++	static uint8_t bits[FX25_MAX_DATA + FX25_MAX_CHECK + 8 + 1];
++	size_t n = fx25_encode(want, want_len, bits, sizeof bits * 8);
++	if (n == 0)
++		return 1;
++	static int16_t pcm[40000];
++	psk_mod_t m;
++	psk_mod_init(&m, 8000u, speed, true);
++	size_t total = 0;
++	for (;;) {
++		size_t k = psk_mod(&m, bits, (uint32_t)n, 12000, pcm + total, sizeof pcm / sizeof pcm[0] - total);
++		if (k == 0)
++			break;
++		total += k;
++	}
++	fx25_rec_t r;
++	fx25_rec_init(&r, on_frame, NULL);
++	psk_demod_t d;
++	psk_demod_init(&d, 8000u, speed, fx25_bit, &r);
++	got_count = 0;
++	got_len = 0;
++	psk_demod(&d, pcm, total);
++	return check(name);
++}
++
++int main(void)
++{
++	int fail = 0;
++	fail |= codec("short frame", 5);
++	fail |= codec("medium frame", 60);
++	fail |= codec("long frame", 200);
++	fail |= tag_errors();
++	fail |= rs_errors();
++	fail |= afsk_loop();
++	fail |= psk_loop(1, "FX.25 over 2400 QPSK");
++	fail |= psk_loop(2, "FX.25 over 4800 8PSK");
++	return fail;
++}
 --- /dev/null
 +++ b/tests/host/il2pTest.c
 @@ -0,0 +1,210 @@
@@ -1958,9 +2673,6 @@ index 0000000..a1df39b
 +		return 1;
 +	return 0;
 +}
-diff --git a/tests/host/pskTest.c b/tests/host/pskTest.c
-new file mode 100644
-index 0000000..e624070
 --- /dev/null
 +++ b/tests/host/pskTest.c
 @@ -0,0 +1,86 @@

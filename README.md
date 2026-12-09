@@ -209,12 +209,15 @@ Under **Tools → KISS on USB**:
 | Setting | What it does |
 |---|---|
 | **Speed** | `1200 AFSK` is the standard, interoperable packet mode. `2400 QPSK` and `4800 8PSK` are faster experimental modes on an 1800 Hz carrier. |
-| **IL2P** | `Off` sends ordinary AX.25 HDLC. `On` adds IL2P framing with Reed–Solomon forward error correction. |
+| **FEC** | `Off` sends ordinary AX.25 HDLC. `FX.25` adds the standard FX.25 correlation tag and Reed–Solomon check bytes around an ordinary AX.25 frame. `IL2P` adds IL2P framing and Reed–Solomon. |
 
-Both ends of a link must use the **same speed** and the **same IL2P setting**.
-1200 AFSK with IL2P off is the combination to use when talking to other packet
+Both ends of a link must use the **same speed** and the **same FEC setting**.
+1200 AFSK with FEC off is the combination to use when talking to other packet
 software or a traditional TNC. The 2400/4800 modes need this firmware at both
-ends. IL2P can work with another IL2P-capable TNC when the speed matches.
+ends. FX.25 can work with other FX.25-capable TNCs (Direwolf, QtSoundModem,
+NinoTNC) and, because it wraps a normal AX.25 frame, a plain AX.25 receiver can
+sometimes still copy a strong signal. IL2P needs an IL2P-capable TNC at both
+ends.
 
 The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
 through KISS. The defaults are fine for a first test.
@@ -246,7 +249,7 @@ network.
 - A transparent KISS TNC on the current FM channel: raw AX.25 frames, no APRS
   policy, the channel's frequency, power, bandwidth and tone.
 - 1200 AFSK, plus experimental 2400 QPSK and 4800 8PSK on 1800 Hz.
-- Optional IL2P framing with Reed–Solomon error correction.
+- Optional FX.25 or IL2P framing with Reed–Solomon error correction.
 - The HDLC decoder accepts 17-byte supervisory frames (`RR`, `REJ`, `UA`), so
   connected-mode transfers no longer stall at the first ACK.
 - After a KISS transmission the receiver is restored directly, so the radio
@@ -267,7 +270,7 @@ your backup with the web flasher, or open the codeplug editor and write your
 channels.
 
 **The TNC receives nothing.**
-Check the packet channel, the squelch (try 0 or 1), the speed and IL2P
+Check the packet channel, the squelch (try 0 or 1), the speed and FEC
 settings, and that the host program is in KISS mode on the right serial port.
 Make sure the other station is using the same speed and framing.
 
@@ -277,9 +280,9 @@ no CTCSS/DCS tone is blocking the repeater, and that the host program is
 actually sending a frame. KISS waits for a clear channel before keying.
 
 **Garbled or missing frames.**
-The usual causes are a speed mismatch (1200 versus 2400/4800), an IL2P
+The usual causes are a speed mismatch (1200 versus 2400/4800), an FEC
 mismatch, the wrong bandwidth, or too much/too little deviation. Start with
-1200 AFSK, IL2P off, 12.5 kHz, and a low squelch; once that works, try the
+1200 AFSK, FEC off, 12.5 kHz, and a low squelch; once that works, try the
 faster modes.
 
 **The radio will not start.**
