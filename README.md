@@ -208,16 +208,18 @@ Under **Tools → KISS on USB**:
 
 | Setting | What it does |
 |---|---|
-| **Speed** | `1200 AFSK` is the standard, interoperable packet mode. `2400 QPSK` and `4800 8PSK` are faster experimental modes on an 1800 Hz carrier. |
+| **Speed** | `1200 AFSK` is the standard packet mode. `2400 QPSK` is V.26B (the MFJ-2400/Direwolf `-J` variant) and `4800 8PSK` is V.27, both on an 1800 Hz carrier. |
 | **FEC** | `Off` sends ordinary AX.25 HDLC. `FX.25` adds the standard FX.25 correlation tag and Reed–Solomon check bytes around an ordinary AX.25 frame. `IL2P` adds IL2P framing and Reed–Solomon. |
 
 Both ends of a link must use the **same speed** and the **same FEC setting**.
 1200 AFSK with FEC off is the combination to use when talking to other packet
-software or a traditional TNC. The 2400/4800 modes need this firmware at both
-ends. FX.25 can work with other FX.25-capable TNCs (Direwolf, QtSoundModem,
-NinoTNC) and, because it wraps a normal AX.25 frame, a plain AX.25 receiver can
-sometimes still copy a strong signal. IL2P needs an IL2P-capable TNC at both
-ends.
+software or a traditional TNC. The 2400/4800 modes have been checked against
+Direwolf's V.26B and V.27 modems in both directions: use `-B 2400 -J` for
+2400 QPSK and `-B 4800` for 4800 8PSK. FX.25 can work with other FX.25-capable
+TNCs (Direwolf, QtSoundModem, NinoTNC) and, because it wraps a normal AX.25
+frame, a plain AX.25 receiver can sometimes still copy a strong signal. IL2P
+needs an IL2P-capable TNC at both ends. A 300 ms KISS TXDELAY preamble (the
+default) gives the 4800 timing loop enough symbols to lock.
 
 The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
 through KISS. The defaults are fine for a first test.

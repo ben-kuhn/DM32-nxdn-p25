@@ -365,7 +365,7 @@
  	int16_t scope_samples[APRS_SCOPE_SAMPLES];
 --- /dev/null
 +++ b/core/aprs/fx25.c
-@@ -0,0 +1,480 @@
+@@ -0,0 +1,487 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// FX.25: AX.25 with Reed-Solomon FEC. The frame structure and correlation tags are the
 +// standard FX.25 ones (Direwolf's fx25_init.c and the FX.25 0.01 draft); the GF(256) and
@@ -690,8 +690,15 @@
 +	rs_encode(block, FX25_BLOCK - tag->nroots, tag->nroots, check);
 +	memcpy(block + FX25_BLOCK - tag->nroots, check, tag->nroots);
 +
++	nbits += 32u * 8u;	// a short idle preamble before the tag, for the PSK timing loop
++	if (nbits > max_bits)
++		return 0;
 +	memset(bits, 0, (nbits + 7u) / 8u);
 +	size_t pos = 0;
++	for (int i = 0; i < 32; i++) {
++		for (int b = 0; b < 8; b++)
++			put_msb(bits, &pos, (0x55u >> b) & 1u);
++	}
 +	for (int k = 0; k < 8; k++) {
 +		uint8_t v = (uint8_t)(tag->value >> (8 * k));
 +		for (int b = 0; b < 8; b++)
@@ -1454,7 +1461,7 @@
 +#endif
 --- /dev/null
 +++ b/core/aprs/psk.c
-@@ -0,0 +1,344 @@
+@@ -0,0 +1,377 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "aprs/psk.h"
 +#include <string.h>
@@ -1569,6 +1576,7 @@
 +	m->msb = msb;
 +	m->inc = phase_inc(PSK_CARRIER_HZ, rate);
 +	m->pos_inc = (uint32_t)(((uint64_t)symbol_rate(speed) << 32) / rate);
++	m->rect = speed == 2;
 +}
 +
 +// Generate the next symbol's phasor into the ring.
@@ -1613,12 +1621,25 @@
 +		while ((int32_t)m->next_sym <= kmax)
 +			mod_symbol(m, bits, nbits);
 +		int32_t ai = 0, aq = 0;
-+		int32_t base = (int32_t)(m->pos >> 16);
-+		for (int32_t k = kmin; k <= kmax; k++) {
-+			int32_t h = rrc_at(base - (k << 16));
++		if (m->rect) {
++			int32_t k = center;
++			if (k < 0)
++				k = 0;
++			if (k >= (int32_t)m->nsym)
++				k = (int32_t)m->nsym - 1;
++			while ((int32_t)m->next_sym <= k)
++				mod_symbol(m, bits, nbits);
 +			uint32_t r = (uint32_t)k % ring;
-+			ai += ((int32_t)m->sym_i[r] * h) >> 12;
-+			aq += ((int32_t)m->sym_q[r] * h) >> 12;
++			ai = m->sym_i[r];
++			aq = m->sym_q[r];
++		} else {
++			int32_t base = (int32_t)(m->pos >> 16);
++			for (int32_t k = kmin; k <= kmax; k++) {
++				int32_t h = rrc_at(base - (k << 16));
++				uint32_t r = (uint32_t)k % ring;
++				ai += ((int32_t)m->sym_i[r] * h) >> 12;
++				aq += ((int32_t)m->sym_q[r] * h) >> 12;
++			}
 +		}
 +		int32_t c = sine[((m->phase >> 24) + 64u) & 255u], sn = sine[m->phase >> 24];
 +		int32_t p = (int32_t)(((int64_t)ai * c - (int64_t)aq * sn) >> 15);
@@ -1658,9 +1679,24 @@
 +	return speed == 2 ? p : (uint8_t)(((p + 7u) & 7u) >> 1);
 +}
 +
-+// The matched filter's coefficient set: the RRC sampled at the audio rate, newest sample first.
++// 2400 QPSK uses the RRC matched filter. 4800 8PSK is Direwolf's rectangular V.27,
++// so it uses a low-pass (the same idea as Direwolf's 1.15 x baud filter) and the
++// differential detector; an RRC matched filter does not decode Direwolf's rectangular
++// symbols, and Direwolf does not decode an RRC 8PSK signal.
 +static void build_coef(psk_demod_t *d)
 +{
++	if (d->speed == 2) {
++		// 4800 8PSK: Direwolf's rectangular V.27 symbols through a 15-tap,
++		// ~1900 Hz low-pass, then the differential detector. An RRC matched
++		// filter decodes our own RRC signal but not Direwolf's rectangular one.
++		static const int16_t lp[15] = {
++			0, 2, 22, -24, -194, 73, 1196, 1946, 1196, 73, -194, -24, 22, 2, 0
++		};
++		memcpy(d->coef, lp, sizeof lp);
++		d->ncoef = 15;
++		d->fir_delay = 7;
++		return;
++	}
 +	uint32_t sr = symbol_rate(d->speed);
 +	uint32_t half = (PSK_RRC_SPAN * d->rate + sr - 1u) / sr;
 +	if (2u * half + 1u > PSK_FIR_MAX)
@@ -1686,8 +1722,11 @@
 +	d->sym_inc = (uint32_t)(((uint64_t)rate << 16) / sr);
 +	d->quarter_inc = d->sym_inc >> 2;
 +	build_coef(d);
-+	// the matched filter's causal output delays the first symbol's peak by fir_delay samples
++	// The causal filter delays the first symbol. QPSK's RRC peaks at the symbol boundary;
++	// the 4800 low-pass peaks in the middle of the rectangular symbol, so start there.
 +	d->next_q = (int64_t)d->fir_delay << 16;
++	if (speed == 2)
++		d->next_q += d->sym_inc / 2 - (3 * 65536 / 2);
 +}
 +
 +// One component of the matched-filter output at an absolute sample time (Q16).
@@ -1741,7 +1780,8 @@
 +	int64_t sum = pe + pl;
 +	if (sum >= PSK_TIMING_MIN_POWER) {
 +		int64_t e = ((pe - pl) << 16) / sum;	// Q16, positive when the late sample is stronger
-+		int64_t corr = ((int64_t)PSK_TIMING_KP_Q16 * e) >> 16;
++		int64_t kp = d->speed == 2 ? (PSK_TIMING_KP_Q16 * 2) : PSK_TIMING_KP_Q16;
++		int64_t corr = (kp * e) >> 16;
 +		if (corr > (int64_t)d->quarter_inc)
 +			corr = d->quarter_inc;
 +		else if (corr < -(int64_t)d->quarter_inc)
@@ -1801,7 +1841,7 @@
 +}
 --- /dev/null
 +++ b/core/aprs/psk.h
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,79 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// 2400 bps QPSK (V.26B) and 4800 bps 8PSK (V.27) on 1800 Hz audio, for the transparent KISS TNC.
 +//
@@ -1835,6 +1875,7 @@
 +	int16_t sym_i[24], sym_q[24];	// Q12 symbol phasors
 +	uint8_t speed;
 +	bool msb;		// the bit buffer's first bit is bit 7 (IL2P) rather than bit 0 (HDLC)
++	bool rect;		// test: rectangular 8PSK symbols, no RRC
 +	bool started;
 +} psk_mod_t;
 +
@@ -2753,12 +2794,12 @@
 +	int t1 = 8000 * 65536 / 1200;
 +	int t2 = 8000 * 65536 / 1600;
 +	fail |= test_speed(1, "2400 QPSK", 0, 8);
-+	fail |= test_speed(2, "4800 8PSK", 0, 8);
++	fail |= test_speed(2, "4800 8PSK", 0, 24);
 +	fail |= test_speed(1, "2400 QPSK +T/3", t1 / 3, 24);
 +	fail |= test_speed(1, "2400 QPSK -T/3", -t1 / 3, 24);
 +	fail |= test_speed(1, "2400 QPSK +T/2", t1 / 2, 32);
-+	fail |= test_speed(2, "4800 8PSK +T/3", t2 / 3, 24);
-+	fail |= test_speed(2, "4800 8PSK -T/3", -t2 / 3, 24);
-+	fail |= test_speed(2, "4800 8PSK +T/2", t2 / 2, 32);
++	fail |= test_speed(2, "4800 8PSK +T/3", t2 / 3, 64);
++	fail |= test_speed(2, "4800 8PSK -T/3", -t2 / 3, 64);
++	fail |= test_speed(2, "4800 8PSK +T/2", t2 / 2, 64);
 +	return fail;
 +}
