@@ -264,7 +264,7 @@
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1177,6 +1226,55 @@
+@@ -1177,6 +1226,60 @@
  		UNLOCK();
  		return false;
  	}
@@ -274,7 +274,8 @@
 +		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
 +		// output with the first bit in bit 7, so the raw path and the PSK modulator use MSB first.
 +		uint8_t slot = aprs_s.txq[aprs_s.tx_head];
-+		size_t nbits;
++		size_t nbits = 0;
++		bool have = false;
 +		if (fec == 2) {
 +			size_t n = il2p_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, false, aprs_s.tones,
 +					       sizeof aprs_s.tones - 8u);
@@ -287,40 +288,44 @@
 +			}
 +			memset(aprs_s.tones + n, 0x55, 8);
 +			nbits = (n + 8u) * 8u;
++			have = true;
 +		} else {
 +			nbits = fx25_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, aprs_s.tones,
 +					    sizeof aprs_s.tones * 8u);
-+			if (nbits == 0) {
-+				queue_drop(1);
-+				aprs_s.v.rf_failed++;
-+				aprs_changed();
-+				UNLOCK();
-+				return false;
++			if (nbits != 0) {
++				memset(aprs_s.tones + nbits / 8u, 0x55, 8);
++				nbits += 64u;
++				have = true;
++			} else {
++				// FX.25's single RS block tops out near 239 stuffed bytes. Like
++				// Direwolf, fall back to plain AX.25 for a frame that does not fit
++				// instead of dropping it.
++				fec = 0;
 +			}
-+			memset(aprs_s.tones + nbits / 8u, 0x55, 8);
-+			nbits += 64u;
 +		}
-+		aprs_s.taken = 1;
-+		job->hz = aprs_cfg_freq(&aprs_s.cfg);
-+		job->narrow = aprs_s.cfg.narrow;
-+		job->level = APRS_LEVEL_DEFAULT;
-+		job->tones = aprs_s.tones;
-+		job->nbits = (uint16_t)nbits;
-+		job->kiss = true;
-+		job->kiss_speed = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
-+		job->kiss_fec = fec;
-+		job->fullduplex = aprs_s.tnc_fullduplex;
-+		job->persist = aprs_s.tnc_persist;
-+		job->slot_ms = aprs_s.tnc_slot_ms;
-+		aprs_s.v.rf_active = true;
-+		aprs_changed();
-+		UNLOCK();
-+		return true;
++		if (have) {
++			aprs_s.taken = 1;
++			job->hz = aprs_cfg_freq(&aprs_s.cfg);
++			job->narrow = aprs_s.cfg.narrow;
++			job->level = APRS_LEVEL_DEFAULT;
++			job->tones = aprs_s.tones;
++			job->nbits = (uint16_t)nbits;
++			job->kiss = true;
++			job->kiss_speed = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
++			job->kiss_fec = fec;
++			job->fullduplex = aprs_s.tnc_fullduplex;
++			job->persist = aprs_s.tnc_persist;
++			job->slot_ms = aprs_s.tnc_slot_ms;
++			aprs_s.v.rf_active = true;
++			aprs_changed();
++			UNLOCK();
++			return true;
++		}
 +	}
  	uint8_t txdelay = aprs_s.cfg.kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
  	uint16_t tail = aprs_s.cfg.kiss ?
  		hdlc_flags_for_ms((uint16_t)(aprs_s.tnc_txtail * 10u), AFSK_BAUD, 1u) : TAIL_FLAGS;
-@@ -1224,6 +1322,8 @@
+@@ -1224,6 +1327,8 @@
  	job->tones = aprs_s.tones;
  	job->nbits = (uint16_t)e.nbits;
  	job->kiss = aprs_s.cfg.kiss;

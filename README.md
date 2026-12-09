@@ -259,6 +259,23 @@ network.
 - All of the upstream DMR, P25, NXDN, M17, YSF, D-STAR, FM and AM receive
   features are retained.
 
+## AX.25 v2.2
+
+The radio is still a transparent modem: your computer's AX.25 stack runs
+v2.2. SABME, XID, SREJ, FRMR and modulo-128 control fields pass through
+untouched. The frame buffers hold the longest v2.2 I-frame (a 256-byte
+information field, 329 bytes on the air).
+
+The KISS transmit/receive pool holds eight frames. Set your host's MAXFRAME
+(or EMAXFRAME) to 8 or less; the radio does not negotiate XID itself, so a
+larger window can overrun the pool. The 1200 baud tone buffer also assumes
+the default KISS TXDELAY/TXTAIL; a very long tail plus a maximum frame may not
+fit in one transmission.
+
+FX.25 uses one Reed-Solomon block, so a frame larger than about 239 bytes
+after bit stuffing does not fit. The radio then falls back to plain AX.25 for
+that frame, as Direwolf does; use FEC off or IL2P if your v2.2 host needs the
+full 256-byte information field with error correction.
 ## Troubleshooting
 
 **The flasher does not see the radio.**
