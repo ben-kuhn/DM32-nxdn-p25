@@ -1,31 +1,8 @@
-diff --git a/README.md b/README.md
-index 3c0a8a8..8b2b26d 100644
---- a/README.md
-+++ b/README.md
-@@ -83,7 +83,8 @@ by the UI simulator (`make -C tests/host ui-gallery`).</sub>
- | **FM** | CTCSS/DCS, roger beep, 1750 Hz burst ([radio-features](docs/spec/radio-features.md)) |
- | **Dual watch, scan, VFO** | Two channels at once; zone, VFO and dual watch scan that stops for DMR calls in progress; any frequency by hand in FM or DMR ([radio-features](docs/spec/radio-features.md)) |
- | **Roaming** | Moves to the strongest repeater of a zone, surveying sites during idle beacons ([dmr-roaming](docs/spec/dmr-roaming.md)) |
--| **APRS** | Position, status and messages on FM, positions over DMR to an APRS gateway, KISS TNC ([aprs](docs/spec/aprs.md)) |
-+| **APRS** | Position, status and messages on FM, positions over DMR to an APRS gateway ([aprs](docs/spec/aprs.md)) |
-+| **KISS TNC** | Transparent 1200 baud Bell 202 packet modem on the current FM channel, over USB or TCP ([kiss-tnc](docs/spec/kiss-tnc.md)) |
- | **Hotspot** | The radio is an MMDVM modem over USB, including MMDVM single frequency repeating ([mmdvm-protocol](docs/spec/mmdvm-protocol.md), [sfr](docs/spec/sfr.md)) |
- | **USB network** | The radio is a USB network adapter that routes IP over DMR, with a status page, rigctld, KISS over TCP, APRS-IS, mDNS, TFTP and SNMP on the link ([usb-network](docs/spec/usb-network.md), [tcp-services](docs/spec/tcp-services.md)) |
- | **Split duplex repeater** | Experimental: two radios on one MMDVM host as a full duplex repeater ([split-duplex](docs/spec/split-duplex.md)) |
-@@ -105,7 +106,7 @@ modems (HR_C5000, HR_C6000, HR_C7000) and four RF chips (AT1846S, BK4819, FD6818
- |---|---|---|
- | Air interface | ETSI DMR Tier II: simplex, repeater, MMDVM SFR (single frequency repeater), repeater roaming | Standalone SFR (repeater and user roles on a channel); ETSI Tier III trunking |
- | Text messages | ETSI IP text (the default; individual texts confirmed); Motorola TMS; ETSI short data in 7-bit, ISO 8859, UTF-8 and UTF-16; ETSI UDT text | Hytera text format |
--| Location | Motorola LRRP location answers and ARS registration; ETSI GPS Info in voice calls (the caller's position shown with distance and bearing, ours sent from the APRS position); APRS position, status and messages on FM (Bell 202 AFSK) and positions over DMR to an APRS gateway ID; KISS TNC on USB | NMEA from the radio's GPS receiver, ETSI UDT location reports, APRS receive and iGate on radios that can sample received audio |
-+| Location | Motorola LRRP location answers and ARS registration; ETSI GPS Info in voice calls (the caller's position shown with distance and bearing, ours sent from the APRS position); APRS position, status and messages on FM (Bell 202 AFSK) and positions over DMR to an APRS gateway ID; a transparent KISS TNC on the current FM channel | NMEA from the radio's GPS receiver, ETSI UDT location reports, APRS receive and iGate on radios that can sample received audio |
- | Signaling | call alert, radio check and emergency, each in the Motorola and ETSI forms; talker alias in all four ETSI formats | DTMF and 5-tone on FM |
- | Privacy and encryption | Motorola Basic Privacy, Anytone 16-bit Basic Privacy | ARC4 and AES-256 per the DMR Association interoperability profiles |
- | Programming | The Codeplug Editor on the web site: every RadioFoundry radio over USB or the programming cable, CSV and qdmr YAML import and export, DMR ID database and contacts from RadioID.net. qdmr, over its open-firmware codeplug protocol | an open, published native codeplug format with its own qdmr driver |
 diff --git a/boards/dm32/config.mk b/boards/dm32/config.mk
-index 3568ccb..3853873 100644
+index 246fdc0..9b1df4d 100644
 --- a/boards/dm32/config.mk
 +++ b/boards/dm32/config.mk
-@@ -11,6 +11,8 @@ CONFIG_DSTAR ?= y
+@@ -13,6 +13,8 @@ CONFIG_DSTAR ?= y
  CONFIG_FONT_XL ?= y
  CONFIG_UI_KAWAII ?= y
  CONFIG_DMR_REPLAY ?= $(CONFIG_DMR)
@@ -34,8 +11,21 @@ index 3568ccb..3853873 100644
  # The default image omits the single-frequency repeater to save main RAM.
  CONFIG_SFR ?= n
  CONFIG_FONT_AA ?= y
+diff --git a/core/app/app.c b/core/app/app.c
+index 277104b..4f731fe 100644
+--- a/core/app/app.c
++++ b/core/app/app.c
+@@ -10,7 +10,7 @@
+ //   start / house   5   512   this file: start-up, then a 100 ms power switch poll, the settings saves and the
+ //                             UI's codeplug writes (storage_job_poll; sleeps nearly always)
+ //   audio           5   1280  board (DMR): PCM blocks, the vocoder runs here (created at the first DMR call)
+-//   dmr             5   512   board (DMR): modem events to the DMR call stack's queue or the hotspot's
++//   dmr             5   544   board (DMR): modem events to the DMR call stack's queue or the hotspot's
+ //   radio           4   768   core/radio: requests, 25 ms status poll, squelch, PTT, TX time-out; 10 ms DMR call
+ //                             stack poll (512 without DMR); the voice sink / source and the hotspot radio ops
+ //   input           3   256   core/input: 10 ms key scan, gestures, PTT / monitor straight to the radio core
 diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
-index 78b95ea..46545a5 100644
+index a66697f..a0fa659 100644
 --- a/core/aprs/aprs.c
 +++ b/core/aprs/aprs.c
 @@ -54,7 +54,7 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
@@ -46,8 +36,8 @@ index 78b95ea..46545a5 100644
 +	c->kiss = settings_kiss_tnc(s);	// the host-port TNC, not an APRS setting
  	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
  	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
- 	c->igate = (f2 & SETTINGS_APRS2_IGATE) != 0;
-@@ -89,10 +89,11 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+ 	c->rx_mute = (f2 & SETTINGS_APRS2_RX_MUTE) != 0;
+@@ -91,10 +91,11 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
  static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
  {
  	position_cfg_store(s);
@@ -60,7 +50,7 @@ index 78b95ea..46545a5 100644
  				  (c->rx_on ? SETTINGS_APRS_RX : 0));
  	s->aprs_flags2 = (uint8_t)((c->igate ? SETTINGS_APRS2_IGATE : 0) | (c->igate_tx ? SETTINGS_APRS2_IGATE_TX : 0) |
  				   (c->messaging ? SETTINGS_APRS2_MESSAGING : 0) |
-@@ -127,7 +128,7 @@ static void apply_cfg(void)
+@@ -130,7 +131,7 @@ static void apply_cfg(void)
  	const aprs_cfg_t *c = &aprs_s.cfg;
  	aprs_beacon_cfg_t *b = &aprs_s.bcfg;
  	memset(b, 0, sizeof(*b));
@@ -69,7 +59,7 @@ index 78b95ea..46545a5 100644
  	b->interval_s = c->interval_s;
  	b->smart = c->smart;
  	b->fast_kmh = 90;
-@@ -173,6 +174,9 @@ static uint8_t via_now(void)
+@@ -176,6 +177,9 @@ static uint8_t via_now(void)
  // when anything went
  static bool beacon(uint8_t why, const position_fix_t *f)
  {
@@ -79,15 +69,15 @@ index 78b95ea..46545a5 100644
  	uint8_t via = via_now();
  	bool any = aprs_ax25_beacon(f, via != APRS_VIA_DMR);
  #if CONFIG_APRS_DMR
-@@ -231,6 +235,7 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
+@@ -234,6 +238,7 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
  	LOCK();
  	aprs_s.now = now_ms;
  	aprs_ax25_tick(now_ms);
 +	bool kiss = aprs_s.cfg.kiss;
- 	// The position in use (position.h), exact: the beacon formats apply the ambiguity
- 	position_fix_t fx;
- 	uint8_t src = position_fix(&fx, now_ms);
-@@ -244,7 +249,7 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
+ #if CONFIG_APRS_DMR
+ 	bool dmr_ready = r->on_dmr && r->own_dmr_id != 0;
+ 	if (aprs_s.v.dmr_ready != dmr_ready) {
+@@ -254,7 +259,7 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
  		bp.speed_kmh = f->speed_kmh;
  		bp.course = f->course;
  	}
@@ -96,7 +86,7 @@ index 78b95ea..46545a5 100644
  	if (why != APRS_WHY_NONE && f != NULL) {
  		if (beacon(why, f)) {
  			aprs_beacon_sent(&aprs_s.bc, why, &bp, now_ms);
-@@ -254,7 +259,11 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
+@@ -264,7 +269,11 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
  	} else if (why == APRS_WHY_MANUAL) {
  		aprs_s.bc.manual = false;
  	}
@@ -109,7 +99,7 @@ index 78b95ea..46545a5 100644
  	// The view
  	aprs_s.v.pos_src = src;
  	aprs_s.v.pos_valid = f != NULL;
-@@ -270,7 +279,7 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
+@@ -280,7 +289,7 @@ void aprs_tick(const aprs_radio_t *r, uint32_t now_ms)
  	}
  	aprs_s.v.next_s = aprs_beacon_next_s(&aprs_s.bc, &aprs_s.bcfg, &bp, now_ms);
  #if CONFIG_APRS_DMR
@@ -118,16 +108,16 @@ index 78b95ea..46545a5 100644
  	aprs_s.dmr_due = false;
  	aprs_dmr_pos_t dp;
  	memset(&dp, 0, sizeof(dp));
-@@ -359,7 +368,7 @@ void aprs_set_cfg(const aprs_cfg_t *c, uint32_t now_ms)
- bool aprs_send_now(void)
- {
- 	LOCK();
--	bool ok = via_now() != APRS_VIA_RF || aprs_ax25_can_send();
-+	bool ok = !aprs_s.cfg.kiss && (via_now() != APRS_VIA_RF || aprs_ax25_can_send());
+@@ -373,7 +382,7 @@ bool aprs_send_now(void)
+ 	uint8_t via = via_now();
+ 	bool dmr = via != APRS_VIA_RF && aprs_s.v.dmr_ready;
+ 	bool ax25 = via != APRS_VIA_DMR ? aprs_ax25_can_send() : aprs_ax25_can_send_is();
+-	bool ok = (dmr || ax25) && position_fix(&fix, aprs_s.now) != POSITION_SRC_NONE;
++	bool ok = !aprs_s.cfg.kiss && (dmr || ax25) && position_fix(&fix, aprs_s.now) != POSITION_SRC_NONE;
  	if (ok) {
  		aprs_beacon_manual(&aprs_s.bc, aprs_s.now);
  	}
-@@ -371,3 +380,12 @@ bool aprs_host_enabled(void)
+@@ -385,3 +394,12 @@ bool aprs_host_enabled(void)
  {
  	return aprs_s.cfg.kiss;
  }
@@ -141,10 +131,10 @@ index 78b95ea..46545a5 100644
 +#endif
 +}
 diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
-index f39d025..c694e0a 100644
+index f7d9402..615da74 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
-@@ -64,7 +64,7 @@ typedef struct {
+@@ -65,7 +65,7 @@ typedef struct {
  	uint8_t via;		// aprs_via_t
  	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
  	uint32_t dmr_dst;	// destination ID (private call)
@@ -152,8 +142,8 @@ index f39d025..c694e0a 100644
 +	bool kiss;		// the transparent KISS TNC is on (Tools > KISS on USB; settings_t.net_flags)
  	bool to_is;		// our beacons to APRS-IS through the host helper
  	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
- 	bool igate;		// RF -> APRS-IS
-@@ -164,13 +164,22 @@ void aprs_ptt_end(uint32_t now_ms);
+ 	bool rx_mute;		// silence the speaker on that frequency
+@@ -166,13 +166,22 @@ void aprs_ptt_end(uint32_t now_ms);
  void aprs_reload(void);
  
  
@@ -177,7 +167,7 @@ index f39d025..c694e0a 100644
  } aprs_rf_job_t;
  // The radio core starts it: fills job (tones stay valid until aprs_rf_done). False: nothing after all
  bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms);
-@@ -203,7 +212,7 @@ typedef struct {
+@@ -205,7 +214,7 @@ typedef struct {
  	uint32_t bits, frames, fcs_errors, aborts, start_fails;
  } aprs_rx_stats_t;
  void aprs_rx_stats(aprs_rx_stats_t *out);
@@ -186,7 +176,7 @@ index f39d025..c694e0a 100644
  #include "aprs/imet.h"
  // Last iMet telemetry and the frequency on which it was received.
  bool aprs_sonde_snapshot(imet_view_t *out, uint32_t *hz, bool *active);
-@@ -244,8 +253,10 @@ bool aprs_msg_delete(uint8_t i);
+@@ -246,8 +255,10 @@ bool aprs_msg_delete(uint8_t i);
  
  // --- The host link (aprs_host.c) ---
  
@@ -198,7 +188,7 @@ index f39d025..c694e0a 100644
  
  // --- Calls into the AX.25 half (aprs_ax25.c, CONFIG_APRS_AFSK) that callers outside it use. Built without it they
  // answer "nothing there", so a caller needs no switch of its own ---
-@@ -284,13 +295,18 @@ bool aprs_send_message(const char *to, const char *text);
+@@ -289,13 +300,18 @@ bool aprs_send_message(const char *to, const char *text);
  bool aprs_send_message_opts(const char *to, const char *text, uint8_t flags);
  // RAM-only override for bench tests (debug link): the callsign ("" = back to the settings / codeplug)
  void aprs_set_test_call(const char *call);
@@ -218,7 +208,7 @@ index f39d025..c694e0a 100644
  static inline bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  {
  	(void)frame;
-@@ -300,6 +316,7 @@ static inline bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_
+@@ -305,6 +321,7 @@ static inline bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_
  }
  static inline void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms) { (void)line; (void)n; (void)now_ms; }
  static inline size_t aprs_host_output(uint8_t *out, size_t max) { (void)out; (void)max; return 0; }
@@ -227,7 +217,7 @@ index f39d025..c694e0a 100644
  static inline bool aprs_to_codeplug(void) { return false; }
  static inline uint8_t aprs_tx_power(uint8_t current) { return current; }
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 234aa94..87168f4 100644
+index 5f834a9..649c6fa 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -1,9 +1,9 @@
@@ -497,7 +487,7 @@ index 234aa94..87168f4 100644
  	bool any = false;
  	size_t n = build_beacon(f);
  	if (n == 0) {
-@@ -494,8 +550,19 @@ void aprs_ax25_view(aprs_view_t *v)
+@@ -499,8 +555,19 @@ void aprs_ax25_view(aprs_view_t *v)
  
  void aprs_ax25_init(uint32_t now_ms)
  {
@@ -519,7 +509,7 @@ index 234aa94..87168f4 100644
  	aprs_s.msg_seq = (uint16_t)(now_ms % 900u);
  }
  
-@@ -508,13 +575,6 @@ void aprs_ax25_poll(uint32_t now_ms)
+@@ -513,13 +580,6 @@ void aprs_ax25_poll(uint32_t now_ms)
  
  void aprs_ax25_tick(uint32_t now_ms)
  {
@@ -533,7 +523,7 @@ index 234aa94..87168f4 100644
  #if CONFIG_APRS_RX
  	bool expired = false;
  	for (uint8_t i = 0; i < aprs_s.nst; i++) {
-@@ -542,6 +602,9 @@ void aprs_ax25_service(void)
+@@ -547,6 +607,9 @@ void aprs_ax25_service(void)
  	aprs_s.v.msg_pending = aprs_s.out.active;
  	aprs_s.v.msg_tries = aprs_s.out.tries;
  	aprs_s.v.msg_acked = aprs_s.out.acked;
@@ -543,7 +533,7 @@ index 234aa94..87168f4 100644
  	if (!aprs_s.out.active || (int32_t)(aprs_s.now - aprs_s.out.next_ms) < 0) {
  		return;
  	}
-@@ -664,6 +727,9 @@ static void station_update(const ax25_frame_t *f, const aprs_parsed_t *p)
+@@ -669,6 +732,9 @@ static void station_update(const ax25_frame_t *f, const aprs_parsed_t *p)
  
  void aprs_dmr_heard(uint32_t id, const char *alias, int32_t lat, int32_t lon, uint32_t now_ms)
  {
@@ -553,7 +543,7 @@ index 234aa94..87168f4 100644
  	// The alias's first word when it is a callsign, else the DMR ID (AX.25 calls are 6 characters plus the SSID)
  	char call[AX25_CALL_LEN + 4];
  	size_t n = 0;
-@@ -779,20 +845,27 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+@@ -784,20 +850,27 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  {
  	ax25_frame_t f;
  	aprs_parsed_t p;
@@ -583,7 +573,7 @@ index 234aa94..87168f4 100644
  	if (aprs_s.me_ok && ax25_addr_equal(&f.src, &aprs_s.me)) {
  		UNLOCK();
  		return;		// our own packet, digipeated back
-@@ -805,7 +878,7 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+@@ -810,7 +883,7 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  	if (p.type == APRS_T_THIRD_PARTY && aprs_s.me_ok) {
  		third_party_in(&f);
  	}
@@ -592,7 +582,7 @@ index 234aa94..87168f4 100644
  	    aprs_igate_rf_to_is(&aprs_s.dedup_gate, &f, &aprs_s.me, now_ms, aprs_s.gate, sizeof(aprs_s.gate)) == APRS_GATE_OK) {
  		host_is_line(aprs_s.gate, strlen(aprs_s.gate));
  		aprs_s.v.igated++;
-@@ -859,7 +932,7 @@ bool aprs_scope_snapshot(int16_t out[APRS_SCOPE_SAMPLES], uint32_t *seq, uint32_
+@@ -864,7 +937,7 @@ bool aprs_scope_snapshot(int16_t out[APRS_SCOPE_SAMPLES], uint32_t *seq, uint32_
  	if (!out || !seq || !stamp)
  		return false;
  	LOCK();
@@ -601,7 +591,7 @@ index 234aa94..87168f4 100644
  	if (ready) {
  		memcpy(out, aprs_s.scope_samples, sizeof aprs_s.scope_samples);
  		*seq = aprs_s.scope_seq;
-@@ -875,17 +948,20 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
+@@ -880,17 +953,20 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
  	// Keep the newest 64 consecutive samples. Do not hold the lock through demod_frame.
  	if (n) {
  		LOCK();
@@ -633,7 +623,7 @@ index 234aa94..87168f4 100644
  		}
  		UNLOCK();
  	}
-@@ -958,10 +1034,11 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -963,10 +1039,11 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  {
  	const hal_afsk_t *h = board.afsk;
  	bool own = rx_by_board();
@@ -648,7 +638,7 @@ index 234aa94..87168f4 100644
  	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde ||
  	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
-@@ -1066,7 +1143,8 @@ bool aprs_rx_listening(void)
+@@ -1077,7 +1154,8 @@ bool aprs_rx_listening(void)
  bool aprs_rf_pending(void)
  {
  	LOCK();
@@ -658,7 +648,7 @@ index 234aa94..87168f4 100644
  	UNLOCK();
  	return p;
  }
-@@ -1084,11 +1162,17 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1095,11 +1173,17 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  {
  	LOCK();
  	aprs_s.now = now_ms;
@@ -678,7 +668,7 @@ index 234aa94..87168f4 100644
  	hdlc_enc_t e;
  	uint8_t n = 0;
  	for (;;) {
-@@ -1097,13 +1181,15 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1108,13 +1192,15 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		n = 0;
  		// Frames back to back, one flag between them, as many as fit with the tail. A flag leaves the NRZI level as
  		// it found it and resets the stuffing count, so taking the tail's extra flags back off is exact
@@ -697,7 +687,7 @@ index 234aa94..87168f4 100644
  			n++;
  		}
  		if (n > 0 || flags <= MIN_FLAGS) {
-@@ -1118,13 +1204,18 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1129,13 +1215,18 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		UNLOCK();
  		return false;
  	}
@@ -718,7 +708,7 @@ index 234aa94..87168f4 100644
  	aprs_s.v.rf_active = true;
  	aprs_changed();
  	UNLOCK();
-@@ -1145,14 +1236,24 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
+@@ -1156,14 +1247,24 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
  			aprs_s.v.rf_failed++;
  			aprs_s.v.rf_fail = (uint8_t)r;
  		}
@@ -749,7 +739,7 @@ index 234aa94..87168f4 100644
  		aprs_s.rf_next_ms = now_ms + RF_RETRY_MS;
  	}
  	aprs_s.taken = 0;
-@@ -1173,6 +1274,10 @@ uint8_t aprs_tx_power(uint8_t current)
+@@ -1184,6 +1285,10 @@ uint8_t aprs_tx_power(uint8_t current)
  bool aprs_send_status(const char *text)
  {
  	LOCK();
@@ -760,7 +750,7 @@ index 234aa94..87168f4 100644
  	size_t n = aprs_build_status(text, aprs_s.info, sizeof(aprs_s.info));
  	bool ok = n != 0 && aprs_s.block == APRS_OK && queue_frame(K_STATUS, aprs_path_text(aprs_s.cfg.path), aprs_s.info, n);
  	if (n != 0) {
-@@ -1237,7 +1342,7 @@ bool aprs_send_message_opts(const char *to, const char *text, uint8_t flags)
+@@ -1248,7 +1353,7 @@ bool aprs_send_message_opts(const char *to, const char *text, uint8_t flags)
  		xl += cn;
  	}
  	LOCK();
@@ -769,7 +759,7 @@ index 234aa94..87168f4 100644
  		UNLOCK();
  		return false;
  	}
-@@ -1369,17 +1474,11 @@ bool aprs_msg_delete(uint8_t i)
+@@ -1380,17 +1485,11 @@ bool aprs_msg_delete(uint8_t i)
  
  bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  {
@@ -790,7 +780,7 @@ index 234aa94..87168f4 100644
  		aprs_s.v.host_dropped++;
  	}
  	(void)now_ms;
-@@ -1387,12 +1486,28 @@ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
+@@ -1398,12 +1497,28 @@ bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
  	return ok;
  }
  
@@ -820,7 +810,7 @@ index 234aa94..87168f4 100644
  		aprs_igate_env_t env = { heard_direct, heard_rf, NULL };
  		size_t len;
  		if (aprs_igate_is_to_rf(&aprs_s.dedup_is, line, n, &aprs_s.me, &env, now_ms, aprs_s.info, sizeof(aprs_s.info), &len) &&
-@@ -1409,14 +1524,65 @@ void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms)
+@@ -1420,14 +1535,65 @@ void aprs_host_is_line(const char *line, size_t n, uint32_t now_ms)
  #endif
  }
  
@@ -954,7 +944,7 @@ index 615eb8d..1ae607a 100644
  }
  
 diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
-index 67bc56c..f0eb7ff 100644
+index 848ea4a..0d92ab8 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
 @@ -15,21 +15,20 @@
@@ -1033,6 +1023,19 @@ index 67bc56c..f0eb7ff 100644
  	char gate[AX25_TNC2_MAX + 20];
  #endif
  #endif
+diff --git a/core/aprs/hdlc.h b/core/aprs/hdlc.h
+index 864700b..8982093 100644
+--- a/core/aprs/hdlc.h
++++ b/core/aprs/hdlc.h
+@@ -13,7 +13,7 @@
+ #include "aprs/ax25.h"
+ 
+ #define HDLC_FLAG		0x7Eu
+-#define HDLC_FRAME_MIN		(2u * AX25_ADDR_BYTES + 2u + 2u)	// two addresses, control, PID, FCS
++#define HDLC_FRAME_MIN		(2u * AX25_ADDR_BYTES + 1u + 2u)	// two addresses, control, FCS (an S/U frame has no PID)
+ #define HDLC_BUF_MAX		(AX25_FRAME_MAX + 2u)			// a frame and its FCS
+ 
+ // Tone sequence bits: bit i of the buffer is byte i / 8, bit i % 8 (LSB first)
 diff --git a/core/hostlink/hostlink.h b/core/hostlink/hostlink.h
 index ca6cd18..299865e 100644
 --- a/core/hostlink/hostlink.h
@@ -1148,10 +1151,10 @@ index 0e54f1b..c12fa47 100644
  void kiss_tcp_frame(const uint8_t *f, size_t n);	// one frame (type byte first) to the client, KISS encoded
  void kiss_tcp_view(dl_text_t *t);
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
-index 77f08f4..1c26ada 100644
+index b2a5d65..84a5252 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
-@@ -6288,15 +6288,15 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+@@ -6447,15 +6447,15 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
  #endif
  
  #if CONFIG_APRS_AFSK
@@ -1176,7 +1179,7 @@ index 77f08f4..1c26ada 100644
  #define APRS_KEYUP_MS		25	// carrier up before the tones (the preamble flags follow)
  #define APRS_SEND_MAX_MS	6000u	// longer than any tone buffer (4096 symbols = 3.4 s)
  
-@@ -6312,6 +6312,10 @@ static bool aprs_can_start(const radio_sm_t *sm)
+@@ -6471,6 +6471,10 @@ static bool aprs_can_start(const radio_sm_t *sm)
  	    board.afsk->tx_start == NULL) {
  		return false;
  	}
@@ -1187,7 +1190,24 @@ index 77f08f4..1c26ada 100644
  #if CONFIG_SCAN
  	if (scan_on(&sm->scan) && !dual_running(sm)) {
  		return false;
-@@ -6428,8 +6432,14 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
+@@ -6544,7 +6548,15 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
+ 	sm->view.state = RS_IDLE;
+ 	sm->view.aprs_tx = false;
+ 	aprs_rf_done(r, now_ms);
+-	tune(sm, now_ms);	// the channel again (DMR set up again if it was DMR)
++	if (sm->aprs_job.kiss && sm->view.ch.mode == RADIO_MODE_FM) {
++		// A KISS transmission used the current FM channel. Restore its receiver directly: a full tune() after every
++		// frame leaves the receiver deaf through the peer's immediate ACK, which stalls connected-mode transfers.
++		board.radio->rx(sm->view.ch.rx_hz, (radio_bw_t)sm->view.ch.bw, &sm->view.ch.rx_tone);
++		outputs(sm);
++		changed(sm);
++	} else {
++		tune(sm, now_ms);	// the channel again (DMR set up again if it was DMR)
++	}
+ #if CONFIG_SCAN
+ 	if (dual_running(sm)) {
+ 		scan_tuned(&sm->scan, now_ms);
+@@ -6587,8 +6599,14 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
  	sm->aprs_phase = APRS_RF_LISTEN;
  	sm->aprs_ms = now_ms;
  	sm->aprs_listen_ms = now_ms;
@@ -1203,7 +1223,7 @@ index 77f08f4..1c26ada 100644
  	outputs(sm);
  	changed(sm);
  }
-@@ -6444,15 +6454,24 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -6603,15 +6621,24 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  			aprs_rf_end(sm, APRS_RF_BUSY, now_ms);
  			return;
  		}
@@ -1232,7 +1252,7 @@ index 77f08f4..1c26ada 100644
  			return;		// clear, but not our turn this slot
  		}
  		sm->aprs_phase = APRS_RF_KEYUP;		// before tx(): aprs_rf_end unkeys from here on
-@@ -6464,10 +6483,15 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -6623,10 +6650,15 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		sm->view.aprs_tx = true;
  		outputs(sm);
  		changed(sm);
@@ -1253,10 +1273,10 @@ index 77f08f4..1c26ada 100644
  		}
  		break;
 diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
-index d0ac7b0..2e3adac 100644
+index aa065cb..33cb06e 100644
 --- a/core/radio/radio_sm.h
 +++ b/core/radio/radio_sm.h
-@@ -649,6 +649,7 @@ typedef struct {
+@@ -676,6 +676,7 @@ typedef struct {
  	uint8_t aprs_phase;		// APRS_RF_* in radio_sm.c, 0 = not on the APRS frequency
  	uint32_t aprs_ms;		// start of the current phase (LISTEN: of the current slot)
  	uint32_t aprs_listen_ms;	// start of the wait for a clear channel
@@ -1265,10 +1285,10 @@ index d0ac7b0..2e3adac 100644
  	aprs_rf_job_t aprs_job;
  #endif
 diff --git a/core/settings/settings.h b/core/settings/settings.h
-index 2381bc0..a93ed85 100644
+index a15bbc2..7043043 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
-@@ -427,6 +427,16 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -443,6 +443,16 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_NET_TFTP_NO_WRITE	0x01u	// TFTP refuses codeplug writes (0: allowed, as the CPS over USB; docs/spec/tftp.md)
  #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
  #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
@@ -1285,7 +1305,7 @@ index 2381bc0..a93ed85 100644
  // settings_t.rs_flags
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
-@@ -471,7 +481,6 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -488,7 +498,6 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_APRS_COMPRESSED	0x04u
  #define SETTINGS_APRS_AFTER_PTT		0x08u
  #define SETTINGS_APRS_BOOT		0x10u	// beacon on the first position after power-up
@@ -1294,7 +1314,7 @@ index 2381bc0..a93ed85 100644
  #define SETTINGS_APRS_RX		0x80u	// receive on the APRS frequency (boards that can)
  #define SETTINGS_APRS2_IGATE		0x01u	// RF -> APRS-IS
 diff --git a/core/ui/ui_aprs.c b/core/ui/ui_aprs.c
-index fab2416..937a06a 100644
+index 38dfc82..a870062 100644
 --- a/core/ui/ui_aprs.c
 +++ b/core/ui/ui_aprs.c
 @@ -3,9 +3,10 @@
@@ -1303,7 +1323,7 @@ index fab2416..937a06a 100644
  // power (as the channel, or a level of its own), the digipeater path (the hops), our SSID, the interval, SmartBeaconing, the
 -// way out (radio / DMR / both), KISS on the host port, and the stations heard (receive builds). Where the position
 -// comes from is the position service's (Settings > Location, ui_position.c). The rest (symbol, comment, digital
--// destination, iGate, digipeater) is set with qdmr, the debug link or tools/rfoundry_debug.py (aprs.md 11).
+-// format, iGate, digipeater) is set with qdmr, the debug link or tools/rfoundry_debug.py (aprs.md 11).
 +// way out (radio / DMR / both), and the stations heard (receive builds). The KISS TNC is a host-port feature of its
 +// own now (Tools > KISS on USB). Where the position comes from is the position service's (Settings > Location,
 +// ui_position.c). The rest (symbol, comment, digital destination, iGate, digipeater) is set with qdmr, the debug link
@@ -1315,32 +1335,36 @@ index fab2416..937a06a 100644
  WEAK bool ui_svc_aprs_station_find(const char *call, aprs_station_t *out) { (void)call; (void)out; return false; }
  WEAK bool ui_svc_aprs_range(const aprs_station_t *s, uint32_t *m, uint16_t *deg) { (void)s; (void)m; (void)deg; return false; }
  
--enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS, AP_HEARD, AP_COUNT };
-+enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_HEARD, AP_COUNT };
- 
- // The rows this build shows, in order: the packet rows (SSID too) only with the AX.25 backend (CONFIG_APRS_AFSK),
- // "Send via" only when there is a choice (both backends built)
-@@ -60,7 +61,6 @@ static const uint8_t rows[] = {
- #if CONFIG_APRS_AFSK && CONFIG_APRS_DMR
- 	AP_VIA,
+-enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS,
++enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA,
+ 	AP_HEARD, AP_RX_MUTE, AP_DMR_DST, AP_COUNT };
+ static uint8_t aprs_edit = AP_COUNT, aprs_digits_len;
+ static char aprs_digits[UI_ENTRY_MAX + 1];
+@@ -69,7 +70,6 @@ static const uint8_t rows[] = {
+ #if CONFIG_APRS_RX
+ 	AP_RX_MUTE,
  #endif
 -	AP_KISS,
  #if CONFIG_APRS_AFSK
  	AP_HEARD, AP_SSID,	// set once: last, so the rows above keep their digits
  #endif
-@@ -172,7 +172,7 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+@@ -253,7 +253,7 @@ static void aprs_item(uint16_t i, ui_item_t *it)
  		TRN(LABEL_POWER, "Power"), TRN(APRS_LABEL_PATH, "Path"), TRX(APRS_LABEL_SSID, "SSID"),
  		TRN(APRS_LABEL_INTERVAL, "Interval"),
  		TRN(APRS_LABEL_SMARTBEACONING, "SmartBeaconing"), TRN(APRS_LABEL_SEND_VIA, "Send via"),
--		TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"), TRN(APRS_ROW_STATIONS_HEARD, "Stations heard") };
-+		TRN(APRS_ROW_STATIONS_HEARD, "Stations heard") };
+-		TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"), TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
++		TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
+ 		TRN(APRS_LABEL_RX_MUTE, "Mute APRS audio"), TRN(APRS_LABEL_DMR_DST, "DMR destination") };
  	aprs_view_t v;
  	aprs_cfg_t c;
- 	bool built = ui_svc_aprs_view(&v);
-@@ -182,9 +182,7 @@ static void aprs_item(uint16_t i, ui_item_t *it)
- 	if (i >= AP_COUNT) {
- 		return;
- 	}
+@@ -267,12 +267,10 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 	// Keep the shortcuts past the unnumbered setup rows.
+ 	if (i == AP_RX_MUTE || i == AP_DMR_DST)
+ 		shortcut = 10;
+-	else if (i == AP_KISS || i == AP_HEARD || i == AP_SSID)
++	else if (i == AP_HEARD || i == AP_SSID)
+ 		shortcut -= CONFIG_APRS_DMR + CONFIG_APRS_RX;
+ 	it->num = shortcut < 10u ? (char)('0' + (shortcut + 1u) % 10u) : 0;
 -	// Without the AX.25 backend the host port is no TNC: it only takes NMEA positions
 -	str_copy(it->label, sizeof it->label, i == AP_KISS && !CONFIG_APRS_AFSK ?
 -		TR(APRS_LABEL_NMEA_ON_USB, "NMEA on USB") : tr(names[i]));
@@ -1348,34 +1372,36 @@ index fab2416..937a06a 100644
  	sbuf_t b;
  	sb_init(&b, it->value, sizeof it->value);
  	if (!built) {
-@@ -232,7 +230,6 @@ static void aprs_item(uint16_t i, ui_item_t *it)
- 	case AP_INTERVAL: sb_str(&b, tr(interval_names[interval_index(c.interval_s)])); break;
+@@ -327,7 +325,6 @@ static void aprs_item(uint16_t i, ui_item_t *it)
  	case AP_SMART: sb_str(&b, c.smart ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
  	case AP_VIA: sb_str(&b, tr(via_names[c.via < APRS_VIA_COUNT ? c.via : 0])); break;
+ 	case AP_DMR_DST: sb_u32(&b, c.dmr_dst, 1); break;
 -	case AP_KISS: sb_str(&b, c.kiss ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_RX_MUTE: sb_str(&b, c.rx_mute ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
  	case AP_HEARD:
  		if (!CONFIG_APRS_RX) {
- 			it->flags |= UI_ITEM_DIM;
-@@ -297,7 +294,6 @@ static void aprs_select(uint16_t i, bool hold)
- 	case AP_INTERVAL: c.interval_s = intervals[(interval_index(c.interval_s) + 1u) % N_INTERVALS]; break;
- 	case AP_SMART: c.smart = !c.smart; break;
- 	case AP_VIA: c.via = (uint8_t)((c.via + 1u) % APRS_VIA_COUNT); break;
+@@ -404,7 +401,6 @@ static void aprs_select(uint16_t i, bool hold)
+ 	case AP_DMR_DST:
+ 		aprs_begin_edit(AP_DMR_DST);
+ 		return;
 -	case AP_KISS: c.kiss = !c.kiss; break;
+ 	case AP_RX_MUTE: c.rx_mute = !c.rx_mute; break;
  	case AP_HEARD:
  #if CONFIG_APRS_RX
- 		if (hold) {
 diff --git a/core/ui/ui_find.c b/core/ui/ui_find.c
+index 1ecaaf0..2aa3546 100644
 --- a/core/ui/ui_find.c
 +++ b/core/ui/ui_find.c
-@@ -37,14 +37,14 @@
+@@ -38,7 +38,7 @@ static const struct {
  	{ TRN(TITLE_CONTACTS, "Contacts"), NULL, SCR_CONTACTS }, { TRN(TITLE_MESSAGES, "Messages"), NULL,
  		SCR_MESSAGES },
  	{ TRN(TITLE_RECENT, "Recent"), NULL, SCR_RECENT }, { TRN(TITLE_CHANNELS, "Channels"), NULL, SCR_ZONES },
 -		{ TRN(TITLE_TOOLS, "Tools"), NULL, SCR_TOOLS },
 +		{ TRN(TITLE_TOOLS, "Tools"), "kiss tnc packet afsk", SCR_TOOLS },
  	{ TRN(TITLE_SETTINGS, "Settings"), NULL, SCR_SETTINGS },
- 	{ TRX(WORD_VFO, "VFO"), NULL, SCR_ZONES },
- #if CONFIG_DMR_ROAMING
+ #if CONFIG_MONITOR_SCAN
+ 	{ TRN(MSCAN_TITLE, "Frequency Scan"), "monitor nearby signal sweep scan", SCR_MONITOR_SCAN },
+@@ -51,7 +51,7 @@ static const struct {
  	{ TRN(TITLE_ROAMING, "Roaming"), "roam site survey beacon interval length wake probe lock", SCR_ROAM },
  #endif
  #if CONFIG_APRS
@@ -1385,9 +1411,10 @@ diff --git a/core/ui/ui_find.c b/core/ui/ui_find.c
  	{ TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"), "heard", SCR_APRS_HEARD },
  #endif
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index 12e54b4..b70dd2a 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -7482,12 +7482,71 @@
+@@ -7910,12 +7910,71 @@ static bool mixed_rx_start(void)
  }
  #endif
  
@@ -1455,31 +1482,31 @@ diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
  // Internal tool IDs stay independent of the shortcuts assigned to visible rows.
  enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
         T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
--       T_SATELLITE, T_DSTAR_RX, T_COUNT };
-+       T_SATELLITE, T_DSTAR_RX, T_KISS, T_COUNT };
+-       T_SATELLITE, T_NXDN_CHMAP, T_COUNT };
++       T_SATELLITE, T_NXDN_CHMAP, T_KISS, T_COUNT };
  
  // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
  #if CONFIG_SCAN && CONFIG_UI_SETTINGS
-@@ -7498,6 +7557,8 @@
+@@ -7926,6 +7985,8 @@ static void zone_scan_open(void);
  // input instead, is left out where the radio measures neither)
  static bool tool_shown(uint16_t i)
  {
 +	if (i == T_KISS)
 +		return CONFIG_APRS_AFSK && board.afsk != NULL;	// a board with an AFSK modem
- 	if (i == T_DSTAR_RX) {
- #if CONFIG_DSTAR
- 		return true;
-@@ -7596,6 +7657,9 @@
- #if CONFIG_DSTAR
- 		[T_DSTAR_RX] = TRN(DSTAR_RX_TITLE, "D-STAR RX"),
+ 	if (i == T_NXDN_CHMAP) {
+ #if UI_CHMAP
+ 		return ui_view()->ch.mode == RADIO_MODE_NXDN;	// on an NXDN channel or VFO
+@@ -8023,6 +8084,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
  #endif
+ #if UI_CHMAP
+ 		[T_NXDN_CHMAP] = TRN(CHMAP_TITLE, "Trunk table"),
++#endif
 +#if CONFIG_APRS_AFSK
 +		[T_KISS] = TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"),
-+#endif
+ #endif
  	};
  	uint16_t i = tools_row(row);
- 	if (i >= T_COUNT)
-@@ -7661,6 +7725,9 @@
+@@ -8089,6 +8153,9 @@ static void tools_item(uint16_t row, ui_item_t *it)
  		it->flags |= UI_ITEM_DIM;
  #endif
  		break;
@@ -1489,7 +1516,7 @@ diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
  	case T_APRS:
  		if (!CONFIG_APRS)
  			it->flags |= UI_ITEM_DIM;
-@@ -7748,6 +7815,7 @@
+@@ -8178,6 +8245,7 @@ static void tools_select(uint16_t row, bool hold)
  #endif
  	case T_ROAM: ui_push(SCR_ROAM, 0); break;
  	case T_APRS: ui_push(SCR_APRS, 0); break;
@@ -1497,7 +1524,7 @@ diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
  	case T_ZONE_OFFER: ui_push(SCR_OFFER, 0); break;
  #if CONFIG_SATELLITE_TLE
  	case T_SATELLITE: ui_push(SCR_SATELLITE_PASSES, 0); break;
-@@ -10325,7 +10393,7 @@
+@@ -11003,7 +11071,7 @@ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
  #endif
  	[SCR_EMERGENCY] = &emergency_screen, [SCR_SCAN] = &scan_screen,
  	[SCR_ROAM] = &roam_screen, [SCR_APRS] = &ui_aprs_screen, [SCR_APRS_HEARD] = &ui_aprs_heard_screen,
@@ -1507,10 +1534,10 @@ diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
  	[SCR_APRS_FRAME] = &ui_aprs_frame_screen,
  	[SCR_APRS_SCOPE] = &ui_aprs_scope_screen,
 diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
-index df11d7a..3060cc2 100644
+index 81073bd..8fa8b32 100644
 --- a/core/ui/ui_nav.h
 +++ b/core/ui/ui_nav.h
-@@ -17,7 +17,7 @@
+@@ -18,7 +18,7 @@
  typedef enum {
  	SCR_HOME, SCR_QUICK, SCR_HUB, SCR_FIND, SCR_ACTIONS, SCR_CONTACTS, SCR_MESSAGES, SCR_MESSAGE, SCR_COMPOSE,
  	SCR_RECENT, SCR_ZONES, SCR_ZONE, SCR_TOOLS, SCR_SETTINGS, SCR_GROUP, SCR_PICKER, SCR_INFO, SCR_CONFIRM,
@@ -1520,22 +1547,23 @@ index df11d7a..3060cc2 100644
  	SCR_CHANNELS, SCR_CHANNEL,	// every codeplug channel by number; one channel's settings (arg = its number)
  	SCR_CRASH,			// the crash log's record (arg 1: the prompt after the restart; CONFIG_CRASH_SCREEN)
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 297c362..5af5d2f 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
-@@ -507,6 +507,8 @@
- 	UI_SET_FM_MDC_WHEN, UI_SET_DSTAR_DPRS,
- 	UI_SET_VOX_LEVEL, UI_SET_VOX_TAIL_MS,
- 	UI_SET_P25_TX_OFFSET,
-+	// Tools > KISS on USB: the transparent 1200 baud AFSK TNC on the host port (settings_t.net_flags)
+@@ -513,6 +513,8 @@ typedef enum {
+ 	UI_SET_DIGITAL_BASS, UI_SET_DIGITAL_TREBLE,
+ 	UI_SET_DSTAR_TX_EQ,
+ 	UI_SET_POS_YSF_CALLS,
++	// Tools > KISS on USB: the transparent AFSK/PSK TNC on the host port (settings_t.net_flags)
 +	UI_SET_KISS_TNC,
  	UI_SET_COUNT
  } ui_setting_t;
  
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index b3f277e..c0730b4 100644
+index 2db1d81..6c3fc10 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -307,6 +307,9 @@ int32_t ui_svc_setting_get(uint8_t id)
+@@ -333,6 +333,9 @@ int32_t ui_svc_setting_get(uint8_t id)
  	case UI_SET_SCAN_CHANNEL_NUMBER:
  		settings_read(&st);
  		return !(st.home_flags & SETTINGS_HOME_NO_SCAN_NUMBER);
@@ -1545,7 +1573,7 @@ index b3f277e..c0730b4 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -580,6 +583,12 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -610,6 +613,12 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  					   st->home_flags | SETTINGS_HOME_NO_SCAN_NUMBER);
  		settings_end(hal_millis());
  		return true;
@@ -1559,10 +1587,10 @@ index b3f277e..c0730b4 100644
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
 diff --git a/docs/feature-matrix.md b/docs/feature-matrix.md
-index b77b865..1bf0ff4 100644
+index f80a30b..1e69d13 100644
 --- a/docs/feature-matrix.md
 +++ b/docs/feature-matrix.md
-@@ -371,8 +371,8 @@ clock`; ? = not known yet). No driver reads the clock yet ([radio-features.md](s
+@@ -375,8 +375,8 @@ clock`; ? = not known yet). No driver reads the clock yet ([radio-features.md](s
  | Single frequency repeater: MMDVM SFR, and the standalone SFR (experimental) | `SFR` | 6,884 | — | MD-380: HR_C5000 lacks what the SFR glue uses |
  | Experimental: SFR user receive "dual-path RX": a voice frame whose FEC failed comes from the other copy | `SFR_DUALPATH_RX` | 696 | — | Needs `SFR`. DM-1701 figure with LTO (2026-10-22) |
  | Experimental: standalone SFR repeater's periodic CW ID (callsign in Morse, FM) | `SFR_CWID` | 900 | — | Needs `SFR`. DM-1701 figure with LTO (2026-10-22) |
@@ -1574,7 +1602,7 @@ index b77b865..1bf0ff4 100644
  | APRS receive: demodulator, station list, digipeater | `APRS_RX` | 8,892 | — | DM-1701: FM receive audio on the I2S stream, squelch gated ([aprs](spec/aprs.md) 5.3). MD-380: not written |
  | GPS screen: sky plot, signal bars, grid locator (Tools > Position) | `GPS_SKY` | — | 5,244 | Needs GPS. 176 B of RAM. MD-380 measured 2026-10-29 (LTO) |
 diff --git a/docs/spec/aprs.md b/docs/spec/aprs.md
-index 4b18926..06846dd 100644
+index 29a37ef..a1c00cf 100644
 --- a/docs/spec/aprs.md
 +++ b/docs/spec/aprs.md
 @@ -5,7 +5,7 @@
@@ -1616,7 +1644,7 @@ index 4b18926..06846dd 100644
  - CSMA before every RF transmission (section 6); our own PTT always wins (an APRS transmission is aborted, the
    channel restored).
  - iGate transmit (IS -> RF) only for messages to stations heard directly in the last 30 minutes (section 9.1).
-@@ -354,13 +355,18 @@ radio core into the station list).
+@@ -357,13 +358,18 @@ radio core into the station list).
  
  ## 9. Host port: KISS TNC
  
@@ -1641,25 +1669,25 @@ index 4b18926..06846dd 100644
  
  ### 9.1 iGate
  
-@@ -386,7 +392,7 @@ frequency, not amateur, no AFSK), the position and its source, the next beacon a
- position now, Automatic beacons, Frequency (region: N America 144.390, Europe 144.800, Australia 145.175, New Zealand
- 144.575, Japan 144.660, China 144.640, Custom), Power (As channel, then each of the board's levels), Path (the
+@@ -391,7 +397,7 @@ position now, Automatic beacons, Frequency (region: N America 144.390, Europe 14
+ then each of the board's levels), Path (the
  digipeater path of RF packets: None, WIDE1-1, WIDE1-1,WIDE2-1, WIDE2-1, WIDE2-2; OK steps to the next and WIDE2-2
--wraps to None), Interval (Off, 1, 2, 5, 10, 30 min), SmartBeaconing, Send via (AFSK, DMR, Both), KISS on USB, Stations
-+wraps to None), Interval (Off, 1, 2, 5, 10, 30 min), SmartBeaconing, Send via (AFSK, DMR, Both), Stations
+ wraps to None), Interval (Off, 1, 2, 5, 10, 30 min), SmartBeaconing, Send via (FM (AFSK), DMR, Both), DMR destination
+-(OK opens a numeric editor), KISS on USB, Stations
++(OK opens a numeric editor), Stations
  heard (RX builds: the list, most recent first, dimmed when heard through a digipeater; a station with a position shows
  its distance and compass point from ours, `position_now` as DMR GPS Info uses it, "14.5 km NE" by `sb_range`,
  left out first when the row is too narrow, and nothing without a position on either side; that row's age is the
-@@ -401,7 +407,7 @@ The page shows the rows the build has:
+@@ -406,7 +412,7 @@ The page shows the rows the build has:
  |---|---|---|
  | Both backends | none | callsign and frequency, why RF is blocked, position, next beacon, count |
- | No `CONFIG_APRS_DMR` | Send via | the same |
+ | No `CONFIG_APRS_DMR` | Send via, DMR destination | the same |
 -| No `CONFIG_APRS_AFSK` | Frequency, Power, Path, Send via, Stations heard, SSID; "KISS on USB" reads "NMEA on USB" | position, next beacon, count |
 +| No `CONFIG_APRS_AFSK` | Frequency, Power, Path, Send via, Stations heard, SSID | position, next beacon, count |
  
  The digit keys follow the rows shown. Where the position comes from, the fixed position and "Send in DMR calls" are
  in Settings > Location ([position.md](position.md) 6).
-@@ -423,10 +429,11 @@ debug link (`rfoundry_debug.py aprs set`) and later by qdmr through the native c
+@@ -428,10 +434,11 @@ debug link (`rfoundry_debug.py aprs set`) and later by qdmr through the native c
  ## 11. Settings
  
  `settings_t` (`core/settings/settings.h`), taken only when `aprs_stored` is 1, else the defaults: `aprs_flags`
@@ -1673,7 +1701,7 @@ index 4b18926..06846dd 100644
  `aprs_lon`, `aprs_alt_m`, `aprs_pos_src`, the DMR GPS Info flag, `aprs_misc` bits 4-7) are the position service's
  ([position.md](position.md) 5): APRS never changes them, and its save keeps them. The codeplug's APRS record 1 (EEPROM 0x1588,
  64 bytes each) gives the SSID, path, symbol, comment and ambiguity when present; its fixed position and frequency
-@@ -464,7 +471,7 @@ Host: `make -C tests/host` runs `aprsTest` (spec vectors: AX.25, FCS, stuffing,
+@@ -469,7 +476,7 @@ Host: `make -C tests/host` runs `aprsTest` (spec vectors: AX.25, FCS, stuffing,
  triggers, the iGate rules, a modulate / demodulate loop; `--sweep` prints the decode rate against SNR, `--wav DIR`
  writes `aprs_test_44k1.wav` with three frames) and `aprsRadioTest` (the engine with the radio core: beacons on the
  air decoded back, the minimum interval, CSMA on a busy channel, PTT cutting a transmission, the not-amateur block,
@@ -1682,7 +1710,7 @@ index 4b18926..06846dd 100644
  the iGate both ways, the DMR position source, a packet as AFSK audio through the PCM stream into the station list
  only on the APRS frequency). `usrpNetTest` checks the stream's APRS ring. `tests/host/aprs_wav_check.sh` feeds the WAV to Direwolf's `atest`
  when it is installed (a black-box check).
-@@ -488,7 +495,7 @@ saved and put back once the queued frames and message retries have gone out on t
+@@ -493,7 +500,7 @@ saved and put back once the queued frames and message retries have gone out on t
     the bench modem's listener hears the header and blocks, the test checks the CRCs, the IPv4 / UDP 4001 / LRRP or
     UDT NMEA layers and the position (within 2e-5 degree). Passed on air (a 70 cm DMR channel, color code 2, 50 mW).
  3. Still manual: BrandMeister (`aprs set via dmr` through a BrandMeister repeater or hotspot; the position on aprs.fi
@@ -1864,14 +1892,15 @@ index 248881b..09a2e6a 100644
    (MMDVM SFR).
  - USB network mode: the radio is a USB network adapter and routes IP over DMR. On that link it serves a status page,
 diff --git a/docs/user/13-aprs.md b/docs/user/13-aprs.md
-index 0ddd300..e493343 100644
+index 7ce45f2..fa0bb7b 100644
 --- a/docs/user/13-aprs.md
 +++ b/docs/user/13-aprs.md
-@@ -38,13 +38,12 @@ frequency, your position and its source, and when the next beacon goes out. If t
- | Interval | How often: Off, 1, 2, 5, 10 or 30 minutes |
+@@ -40,14 +40,13 @@ frequency, your position and its source, and when the next beacon goes out. If t
  | SmartBeaconing | More often when you move fast, at once after a turn, rarely when you stand still |
- | Send via | AFSK (on FM), DMR, or both |
+ | Send via | FM (AFSK), DMR, or Both. Both sends over FM and adds a DMR report when the active channel supports DMR transmission and the radio has a DMR ID |
+ | DMR destination | Private destination ID for digital position reports. Press **OK**, type the gateway ID, then press **OK** to save |
 -| KISS on USB | The radio works as a KISS TNC for APRS programs on the computer |
+ | Mute APRS audio | Silences the speaker on the configured APRS frequency while APRS reception is enabled. The decoder, messages, beacons and digipeater continue to operate. Other frequencies retain their audio. |
  | Stations heard | Stations the radio heard (radios that can receive APRS), newest first. A station that sent its position shows how far away and which way it was from yours, when the radio has a position too; the age on that row is then the age of that position. Other rows show when the station was last heard. Objects and items a station sends don't count as its position, and a position more than a day old is dropped. Select one and choose Message to fill its callsign |
  | SSID | The number after your callsign (`N0ABC-9`): 0 to 15, 7 by default. **OK** steps up, holding **OK** steps down; 0 sends the callsign alone. See SSID below. Dimmed on radios that can't send APRS over the air |
  
@@ -1883,7 +1912,7 @@ index 0ddd300..e493343 100644
  
  The symbol, comment and the DMR destination are set with the debug tool for now
  (`tools/rfoundry_debug.py aprs set ...`), later with qdmr.
-@@ -131,8 +130,8 @@ frequency. A zone or VFO scan delays the beacon until the scan stops.
+@@ -134,8 +133,8 @@ frequency. A zone or VFO scan delays the beacon until the scan stops.
  The position comes from:
  
  - **GPS**: on radios that have one ([Radio reference](23-radios.md)).
@@ -1894,7 +1923,7 @@ index 0ddd300..e493343 100644
  - **Fixed**: a position you enter.
  
  Auto takes a fresh GPS position, else the computer's, else the fixed one.
-@@ -171,10 +170,16 @@ as the receiver sends them. Check **Sky** to see which satellite systems the rec
+@@ -174,10 +173,16 @@ as the receiver sends them. Check **Sky** to see which satellite systems the rec
  
  ## With a computer (KISS and iGate)
  
@@ -1964,8 +1993,21 @@ index db34fa3..166bddb 100644
  14. [Hotspot mode](14-hotspot.md): MMDVMHost and Pi-Star, SFR, two radios as a duplex repeater
  15. [USB network mode](15-usb-network.md): IP over DMR, the status page, rig control, KISS, TFTP, SNMP, control station
  16. [Battery and power](16-battery-and-power.md)
+diff --git a/platform/hrc7000/dmr_glue.c b/platform/hrc7000/dmr_glue.c
+index 68b2e27..0b07fe5 100644
+--- a/platform/hrc7000/dmr_glue.c
++++ b/platform/hrc7000/dmr_glue.c
+@@ -34,7 +34,7 @@
+ 
+ #define DMR_TASK_PRIORITY	(configMAX_PRIORITIES - 2)
+ #ifndef DMR_TASK_STACK
+-#define DMR_TASK_STACK		512	// words: the stack's callback runs on it
++#define DMR_TASK_STACK		544	// words: the stack's callback runs on it (KISS UI adds depth)
+ #endif
+ #define DMR_POLL_MS		10
+ 
 diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
-index 82b9aaf..7673df4 100644
+index ca7aa12..23d82eb 100644
 --- a/tests/host/aprsRadioTest.c
 +++ b/tests/host/aprsRadioTest.c
 @@ -455,19 +455,24 @@ static void configure(uint16_t interval_s, bool smart)
@@ -2024,7 +2066,7 @@ index 82b9aaf..7673df4 100644
  // ---- tests ----
  
  static void test_defaults(void)
-@@ -897,7 +920,7 @@ static void test_host_kiss_nmea(void)
+@@ -940,7 +963,7 @@ static void test_host_kiss_nmea(void)
  	aprs_view_t v;
  	aprs_get_view(&v);
  	CHECK(v.pos_valid && v.pos_src == POSITION_SRC_HOST && v.lat == 481173000 && v.speed_kmh == 41 && v.course == 84);
@@ -2033,7 +2075,7 @@ index 82b9aaf..7673df4 100644
  	ax25_frame_t f;
  	uint8_t frame[AX25_FRAME_MAX], kiss[2 * AX25_FRAME_MAX];
  	const char *line = "Q1TST-9>APRS,WIDE2-1:>from the host";
-@@ -909,32 +932,83 @@ static void test_host_kiss_nmea(void)
+@@ -952,32 +975,83 @@ static void test_host_kiss_nmea(void)
  	aprs_host_feed(kiss, k, now);
  	CHECK(wait_start(hw.starts + 1, 5000));
  	wait_idle();
@@ -2127,7 +2169,7 @@ index 82b9aaf..7673df4 100644
  }
  
  // The last try's ack wait ends while the frequency is blocked: the message is over, not pending forever
-@@ -1163,7 +1237,7 @@ static void test_stations_digi_igate(void)
+@@ -1206,7 +1280,7 @@ static void test_stations_digi_igate(void)
  	aprs_cfg_t c;
  	aprs_get_cfg(&c);
  	c.digi = 1;		// fill-in
@@ -2136,7 +2178,7 @@ index 82b9aaf..7673df4 100644
  	c.igate = true;
  	c.igate_tx = true;
  	aprs_set_cfg(&c, now);
-@@ -1176,7 +1250,7 @@ static void test_stations_digi_igate(void)
+@@ -1219,7 +1293,7 @@ static void test_stations_digi_igate(void)
  	CHECK(aprs_station_count() == 1);
  	aprs_station_t s;
  	CHECK(aprs_station(0, &s) && strcmp(s.call, "Q1ABC-9") == 0 && s.has_pos && s.direct && s.sym_code == '>');
@@ -2145,6 +2187,35 @@ index 82b9aaf..7673df4 100644
  	CHECK(host_out_has("GQ1ABC-9>APZRDF,WIDE1-1,WIDE2-1,qAR,Q1TST-7:=4903.50N/07201.75W>Mobile"));
  	// digipeated (fill-in): our call in the path, used (TNC2 stars the last used entry)
  	CHECK(wait_start(1, 5000));
+diff --git a/tests/host/aprsTest.c b/tests/host/aprsTest.c
+index 90fb67e..d9bbbdc 100644
+--- a/tests/host/aprsTest.c
++++ b/tests/host/aprsTest.c
+@@ -146,6 +146,24 @@ static void test_hdlc(void)
+ 		}
+ 	}
+ 	CHECK(got == n && same, "decode got %zu", got);
++	// an S-frame has no PID: two addresses, control, FCS = 17 bytes. It must decode, or a connected-mode
++	// peer's RR/UA is lost before the KISS host sees it.
++	uint8_t sf[15];
++	memcpy(sf, frame, 14);
++	sf[14] = 0x01;	// RR
++	hdlc_enc_init(&e, tones, sizeof(tones));
++	CHECK(hdlc_enc_flags(&e, 4) && hdlc_enc_frame(&e, sf, sizeof sf) && hdlc_enc_flags(&e, 2), "S-frame encode");
++	hdlc_dec_init(&d);
++	got = 0;
++	same = false;
++	for (uint32_t i = 0; i < e.nbits; i++) {
++		size_t k = hdlc_dec_bit(&d, hdlc_tone_bit(tones, i));
++		if (k) {
++			got = k;
++			same = k == sizeof sf && memcmp(d.buf, sf, k) == 0;
++		}
++	}
++	CHECK(got == sizeof sf && same, "S-frame decode got %zu", got);
+ 	// a flipped bit fails the FCS
+ 	hdlc_dec_init(&d);
+ 	tones[10] ^= 0x10;
 diff --git a/tests/host/netSvcCases.c b/tests/host/netSvcCases.c
 index 6f41e36..fc5a91a 100644
 --- a/tests/host/netSvcCases.c
@@ -2159,9 +2230,10 @@ index 6f41e36..fc5a91a 100644
  {
  	return kiss_on;
 diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index c80dda8..305ff2e 100644
 --- a/tests/host/sim/ui_sim.c
 +++ b/tests/host/sim/ui_sim.c
-@@ -3032,6 +3032,7 @@
+@@ -3105,6 +3105,7 @@ void sim_reset(const sim_geom_t *g, sim_map_t map)
  #endif
  	board.netif = &sim_netif;
  	aprs_sim_reset();
@@ -2169,62 +2241,39 @@ diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
  #if CONFIG_DMR_TRUNK
  	t3_tagged = false;
  	memset(&view.t3, 0, sizeof view.t3);
-@@ -3500,7 +3501,7 @@
+@@ -3583,6 +3584,7 @@ static bool check(const char *kv, char *err, size_t len)
  	else if (strcmp(key, "pos_lat") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LAT));
  	else if (strcmp(key, "pos_lon") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LON));
  	else if (strcmp(key, "pos_dmrgps") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_DMR_CALLS));
--	else if (strcmp(key, "aprs_kiss") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.kiss);
 +	else if (strcmp(key, "kiss_tnc") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_KISS_TNC));
+ 	else if (strcmp(key, "aprs_kiss") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.kiss);
+ 	else if (strcmp(key, "aprs_mute") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.rx_mute);
  #if CONFIG_DMR_ROAMING
- 	else if (strcmp(key, "roam") == 0) snprintf(got, sizeof got, "%u", view.roam.state);	// RROAM_STATE_*
- 	else if (strcmp(key, "roamzone") == 0) snprintf(got, sizeof got, "%u", view.roam.zone_on);
 diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index 34c78b6..fcb6400 100644
 --- a/tests/host/uiFlowTest.c
 +++ b/tests/host/uiFlowTest.c
-@@ -40,9 +40,9 @@
- #define TOOLS_DSTAR_N 0
+@@ -33,9 +33,9 @@
  #endif
+ 
  #if CONFIG_RSSI_GRAPH
--#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up up"
-+#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up up up"
+-#define TOOLS_LAST_EXISTING "ok 6 up up"
++#define TOOLS_LAST_EXISTING "ok 6 up up up"
  #else
--#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up"
-+#define TOOLS_LAST_EXISTING "ok 6 " TOOLS_DSTAR_BACK "up up"
+-#define TOOLS_LAST_EXISTING "ok 6 up"
++#define TOOLS_LAST_EXISTING "ok 6 up up"
  #endif
  
  static int fails, flows_run;
-@@ -265,11 +265,11 @@
- 	{ "Tools omits Hotspot, USB network and Single-freq repeater", "", "ok 6",
- 	  "screen=tools hides=Hotspot hides=USB_network hides=Single-freq_repeater", 2, false },
- #if CONFIG_RSSI_GRAPH
--	{ "RSSI graph from Tools", "", "ok 6 up ok rssi:-113 expect:screen=rssi-graph expect:shows=-113 up ok rssi:-72",
--	  "screen=rssi-graph shows=-72 shows=10_s shows=Auto", 6, false },
--	{ "RSSI graph shows a gap for unavailable measurements", "ok 6 up ok rssi:-113", "rssi:0",
-+	{ "RSSI graph from Tools", "", "ok 6 up up ok rssi:-113 expect:screen=rssi-graph expect:shows=-113 up ok rssi:-72",
-+	  "screen=rssi-graph shows=-72 shows=10_s shows=Auto", 7, false },
-+	{ "RSSI graph shows a gap for unavailable measurements", "ok 6 up up ok rssi:-113", "rssi:0",
- 	  "screen=rssi-graph shows=--_dBm", 0, false },
--	{ "RSSI graph exits with Back", "ok 6 up ok", "back", "screen=tools", 1, false },
-+	{ "RSSI graph exits with Back", "ok 6 up up ok", "back", "screen=tools", 1, false },
- #endif
- 	{ "Tools shortcut 3 opens Roaming", "ok 6", "3", "screen=roaming", 1, false },
- 	{ "Tools shortcut opens APRS", "ok 6", SIM_TOOLS_APRS, "screen=aprs", 1, false },
-@@ -328,7 +328,7 @@
- 	{ "DMR encrypted RX without a usable cipher warns", "cipher:ready", "rx:9991234,201,e", "nomarkbefore=Joe shows=Encrypted:", 0, false },
- 	{ "DMR clear RX ignores the transmit key", "cipher:ready", "rx:9991234,201,g", "nomarkbefore=Joe hides=Encrypted:", 0, false },
- #if CONFIG_TONE_SCAN
--	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 4 + CONFIG_RSSI_GRAPH + TOOLS_DSTAR_N, false },
-+	{ "11 tone search opens on FM", "down tone-search", TOOLS_LAST_EXISTING " ok", "screen=tonescan shows=Search_CTCSS", 5 + CONFIG_RSSI_GRAPH + TOOLS_DSTAR_N, false },
- 	{ "11 tone search shows the detected DCS code", "down tone-search " TOOLS_LAST_EXISTING " ok", "down ok",
- 	  "screen=tonescan shows=D023I", 2, false },
- #endif
-@@ -1181,7 +1181,8 @@
+@@ -1284,7 +1284,10 @@ static const flow_t flows[] = {
  	{ "G GPS clock page", "ok 6 2", "up", "shows=2026-11-23", 1, false },
  	{ "G GPS grid page", "ok 6 2", "4", "shows=FN42li", 1, false },
  	{ "G GPS pages wrap", "ok 6 2", "up down", "shows=Status", 2, false },
 -	{ "A KISS on USB", "ok 6 " SIM_TOOLS_APRS, "up up up ok", "aprs_kiss=1", 4, false },
++#if CONFIG_APRS_AFSK
 +	{ "Tools KISS on USB", "", "ok 6 up ok", "screen=kiss focus=KISS_on_USB shows=KISS_on_USB", 4, false },
 +	{ "Tools KISS on USB turns on", "ok 6 up ok", "ok", "screen=kiss kiss_tnc=1 shows=On", 1, false },
- 	// SSID: the last row (set once); OK steps up and wraps, a long OK steps back
- 	{ "A SSID shows the default", "ok 6 " SIM_TOOLS_APRS, "up", "focus=SSID shows=7 aprs_ssid=7", 1, false },
- 	{ "A SSID: the next one", "ok 6 " SIM_TOOLS_APRS " up", "ok ok", "aprs_ssid=9 shows=9", 2, false },
++#endif
+ #if CONFIG_APRS_RX
+ 	{ "A mute APRS audio", "ok 6 " SIM_TOOLS_APRS " up up up up", "ok",
+ 	  "focus=Mute_APRS_audio aprs_mute=1", 1, false },
