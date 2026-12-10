@@ -1,3 +1,5 @@
+diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
+index 1805681..16d888f 100644
 --- a/boards/dm32/freertos_board.h
 +++ b/boards/dm32/freertos_board.h
 @@ -12,7 +12,11 @@
@@ -13,9 +15,11 @@
  #else
  // Smaller digital-mode sets can use larger task frames after LTO.
  // Add space for those stacks while keeping the same heap headroom.
+diff --git a/core/aprs/afsk.c b/core/aprs/afsk.c
+index 783d8d0..414db31 100644
 --- a/core/aprs/afsk.c
 +++ b/core/aprs/afsk.c
-@@ -58,6 +58,28 @@
+@@ -58,6 +58,28 @@ size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t
  	return n;
  }
  
@@ -44,7 +48,7 @@
  // Hysteresis on the normalized difference, in 1/256 (13 = 0.05)
  // The high passed path's corner, two first-order stages. A one-bit correlator is short and its passband wide, so
  // audio under the tones (a receiver's hum, sub-audible tone residue) leaks into the mark correlator. A radio heard
-@@ -106,6 +128,16 @@
+@@ -106,6 +128,16 @@ bool afsk_demod_init(afsk_demod_t *d, uint32_t rate, afsk_frame_fn fn, void *ctx
  	return true;
  }
  
@@ -61,7 +65,7 @@
  // |(i, q)| within about 3 %: max(M, 7/8 M + 1/2 m) of the larger and smaller part
  static uint32_t mag(int32_t i, int32_t q)
  {
-@@ -170,9 +202,14 @@
+@@ -170,9 +202,14 @@ static void path_sample(afsk_demod_t *d, afsk_path_t *p, int32_t x, int32_t cm,
  		if (p == &d->path[0]) {
  			d->bits++;
  		}
@@ -79,7 +83,7 @@
  		}
  	}
  	if (mark != p->last_mark) {
-@@ -191,6 +228,11 @@
+@@ -191,6 +228,11 @@ static void sample(afsk_demod_t *d, int16_t s)
  	d->ph_space += d->inc_space;
  	d->samples++;
  	path_sample(d, &d->path[0], s, cm, sm, cs, ss);
@@ -91,9 +95,11 @@
  	afsk_path_t *h = &d->path[1];
  	int32_t x = s;
  	for (int k = 0; k < 2; k++) {
+diff --git a/core/aprs/afsk.h b/core/aprs/afsk.h
+index f120e53..346587f 100644
 --- a/core/aprs/afsk.h
 +++ b/core/aprs/afsk.h
-@@ -37,6 +37,9 @@
+@@ -37,6 +37,9 @@ size_t afsk_mod(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp
  // The same with other tones at 1200 baud (MDC-1200: mark 1200 Hz, space 1800 Hz). afsk_mod is this with Bell 202's
  size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp, uint16_t mark_hz,
  		    uint16_t space_hz, int16_t *out, size_t max);
@@ -103,7 +109,7 @@
  
  // A frame the demodulator found (FCS good): bytes without the FCS
  typedef void (*afsk_frame_fn)(const uint8_t *frame, size_t n, void *ctx);
-@@ -68,12 +71,17 @@
+@@ -68,12 +71,17 @@ typedef struct {
  	uint32_t last_at;		// sample count when it was delivered
  	afsk_frame_fn fn;
  	void *ctx;
@@ -121,9 +127,11 @@
  void afsk_demod(afsk_demod_t *d, const int16_t *s, size_t n);
  // The HDLC decoders' frames with a bad FCS and aborts, summed over the paths
  uint32_t afsk_demod_fcs_errors(const afsk_demod_t *d);
+diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
+index a0fa659..07b1c83 100644
 --- a/core/aprs/aprs.c
 +++ b/core/aprs/aprs.c
-@@ -45,6 +45,10 @@
+@@ -45,6 +45,10 @@ void aprs_cfg_default(aprs_cfg_t *c)
  static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
  {
  	aprs_cfg_default(c);
@@ -134,7 +142,7 @@
  	if (s->aprs_stored != 1) {
  		return;
  	}
-@@ -54,7 +58,6 @@
+@@ -54,7 +58,6 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
  	c->compressed = (f & SETTINGS_APRS_COMPRESSED) != 0;
  	c->after_ptt = (f & SETTINGS_APRS_AFTER_PTT) != 0;
  	c->boot = (f & SETTINGS_APRS_BOOT) != 0;
@@ -142,7 +150,7 @@
  	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
  	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
  	c->rx_mute = (f2 & SETTINGS_APRS2_RX_MUTE) != 0;
-@@ -92,6 +95,8 @@
+@@ -92,6 +95,8 @@ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
  {
  	position_cfg_store(s);
  	settings_set_kiss_tnc(s, c->kiss);	// Tools > KISS on USB (settings_t.net_flags)
@@ -151,29 +159,33 @@
  	s->aprs_flags = (uint8_t)((c->tx_on ? SETTINGS_APRS_TX : 0) | (c->smart ? SETTINGS_APRS_SMART : 0) |
  				  (c->compressed ? SETTINGS_APRS_COMPRESSED : 0) |
  				  (c->after_ptt ? SETTINGS_APRS_AFTER_PTT : 0) | (c->boot ? SETTINGS_APRS_BOOT : 0) |
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+index 615da74..de2148c 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
-@@ -66,6 +66,8 @@
+@@ -66,6 +66,8 @@ typedef struct {
  	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
  	uint32_t dmr_dst;	// destination ID (private call)
  	bool kiss;		// the transparent KISS TNC is on (Tools > KISS on USB; settings_t.net_flags)
 +	uint8_t kiss_speed;	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
-+	uint8_t kiss_fec;		// KISS FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P
++	uint8_t kiss_fec;		// KISS FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
  	bool to_is;		// our beacons to APRS-IS through the host helper
  	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
  	bool rx_mute;		// silence the speaker on that frequency
-@@ -179,6 +181,8 @@
+@@ -179,6 +181,8 @@ typedef struct {
  	const uint8_t *tones;
  	uint16_t nbits;
  	bool kiss;
 +	uint8_t kiss_speed;	// 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
-+	uint8_t kiss_fec;		// FEC on the air: 0 = AX.25, 1 = FX.25, 2 = IL2P
++	uint8_t kiss_fec;		// FEC on the air: 0 = AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
  	bool fullduplex;		// KISS 5: no clear-carrier check before keying
  	uint8_t persist;
  	uint16_t slot_ms;
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+index 649c6fa..05f0753 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
-@@ -908,6 +908,29 @@
+@@ -908,6 +908,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
  	aprs_rx_frame(frame, n, aprs_s.now);
  }
  
@@ -203,7 +215,7 @@
  #if CONFIG_DUAL_WATCH
  #define RX_PACKET_GAP_MS	75u	// bridge a board audio half and the radio poll, and cover closing flags
  #define RX_PACKET_MAX_MS	3000u	// a maximum stuffed AX.25 frame takes under 2.65 s at 1200 baud
-@@ -976,9 +999,12 @@
+@@ -976,9 +999,12 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
  			aprs_s.rx_peak = m;
  		}
  	}
@@ -218,15 +230,17 @@
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
  			if (!aprs_s.rx_packet_seen || now_ms - aprs_s.rx_packet_last_ms >= RX_PACKET_GAP_MS) {
  				aprs_s.rx_packet_ms = now_ms;
-@@ -1041,11 +1067,16 @@
+@@ -1041,11 +1067,18 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  	bool own = rx_by_board();
  	bool sonde = !aprs_s.cfg.kiss && r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
 +	uint8_t fec = !sonde && aprs_s.cfg.kiss ? aprs_s.cfg.kiss_fec : 0;
-+	bool il2p = fec == 2;
++	bool il2p = fec >= 2;
 +	bool fx25 = fec == 1;
 +	uint8_t speed = !sonde && aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
 +	bool psk = speed != 0;
++	if (il2p)
++		il2p_rec_tick(&aprs_s.il2p, now_ms);	// release a plain frame that has no CRC trailer
  	// In KISS TNC mode the demodulator follows the current FM channel/VFO; otherwise only the APRS frequency.
  	bool want = sonde || (r->fm_rx && r->rx_hz != 0 && (own || rx_by_stream()) &&
  			     (aprs_s.cfg.kiss || r->rx_hz == aprs_rx_freq()));
@@ -237,7 +251,7 @@
  		aprs_rx_stop();
  	if (!want) {
  		aprs_rx_stop();
-@@ -1061,7 +1092,25 @@
+@@ -1061,7 +1094,25 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  			aprs_s.scope_count = 0;
  			UNLOCK();
  		}
@@ -264,7 +278,7 @@
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1177,6 +1226,60 @@
+@@ -1177,6 +1228,60 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		UNLOCK();
  		return false;
  	}
@@ -276,9 +290,9 @@
 +		uint8_t slot = aprs_s.txq[aprs_s.tx_head];
 +		size_t nbits = 0;
 +		bool have = false;
-+		if (fec == 2) {
-+			size_t n = il2p_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, false, aprs_s.tones,
-+					       sizeof aprs_s.tones - 8u);
++		if (fec >= 2) {
++			size_t n = il2p_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, false, fec == 3,
++					       aprs_s.tones, sizeof aprs_s.tones - 8u);
 +			if (n == 0) {
 +				queue_drop(1);
 +				aprs_s.v.rf_failed++;
@@ -325,7 +339,7 @@
  	uint8_t txdelay = aprs_s.cfg.kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
  	uint16_t tail = aprs_s.cfg.kiss ?
  		hdlc_flags_for_ms((uint16_t)(aprs_s.tnc_txtail * 10u), AFSK_BAUD, 1u) : TAIL_FLAGS;
-@@ -1224,6 +1327,8 @@
+@@ -1224,6 +1329,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  	job->tones = aprs_s.tones;
  	job->nbits = (uint16_t)e.nbits;
  	job->kiss = aprs_s.cfg.kiss;
@@ -334,6 +348,8 @@
  	job->fullduplex = aprs_s.cfg.kiss && aprs_s.tnc_fullduplex;
  	job->persist = aprs_s.cfg.kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
  	job->slot_ms = aprs_s.cfg.kiss ? aprs_s.tnc_slot_ms : APRS_CSMA_SLOT_MS;
+diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
+index 0d92ab8..7a19765 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
 @@ -15,7 +15,10 @@
@@ -347,17 +363,17 @@
  
  #define TONES_BYTES	480		// one transmission: a max frame, 300 ms preamble and 500 ms tail
  // One 8-slot pool for both directions: the link is half duplex, so a full mod-8 host window and its received
-@@ -56,6 +59,9 @@
+@@ -56,6 +59,9 @@ typedef struct {
  	uint8_t taken;		// frames in the transmission under way
  	uint32_t rf_next_ms;	// no transmission before
  	uint8_t tones[TONES_BYTES];
 +	il2p_rec_t il2p;		// IL2P receive state (the KISS TNC's framing)
 +	fx25_rec_t fx25;		// FX.25 receive state (the KISS TNC's framing)
-+	uint8_t rx_fec;		// receive FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P
++	uint8_t rx_fec;		// receive FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
  	struct {
  		bool active;
  		char to[AX25_CALL_LEN + 4];
-@@ -86,6 +92,10 @@
+@@ -86,6 +92,10 @@ typedef struct {
  	uint8_t nmsg;
  	aprs_dedup_t dedup_gate, dedup_digi, dedup_is;
  	afsk_demod_t demod;
@@ -368,6 +384,9 @@
  	bool rx_running;
  	uint16_t rx_peak;
  	int16_t scope_samples[APRS_SCOPE_SAMPLES];
+diff --git a/core/aprs/fx25.c b/core/aprs/fx25.c
+new file mode 100644
+index 0000000..7456623
 --- /dev/null
 +++ b/core/aprs/fx25.c
 @@ -0,0 +1,487 @@
@@ -858,6 +877,9 @@
 +		break;
 +	}
 +}
+diff --git a/core/aprs/fx25.h b/core/aprs/fx25.h
+new file mode 100644
+index 0000000..856d27d
 --- /dev/null
 +++ b/core/aprs/fx25.h
 @@ -0,0 +1,38 @@
@@ -899,12 +921,16 @@
 +void fx25_rec_bit(fx25_rec_t *r, bool bit);
 +
 +#endif
+diff --git a/core/aprs/il2p.c b/core/aprs/il2p.c
+new file mode 100644
+index 0000000..2bda19a
 --- /dev/null
 +++ b/core/aprs/il2p.c
-@@ -0,0 +1,506 @@
+@@ -0,0 +1,607 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// IL2P type 0 framing over GF(256) Reed-Solomon. Integer only; the APRS/radio task owns the state.
 +#include "aprs/il2p.h"
++#include "aprs/ax25.h"
 +#include <string.h>
 +
 +// --- GF(256), primitive polynomial 0x11d, generator 2 ---
@@ -1171,6 +1197,56 @@
 +	}
 +}
 +
++// --- IL2P+CRC trailer: CRC-16/X.25, four Hamming(7,4) bytes with a zero MSB ---
++
++static const uint8_t hamming74[16] = {
++	0x00, 0x71, 0x62, 0x13, 0x54, 0x25, 0x36, 0x47,
++	0x38, 0x49, 0x5a, 0x2b, 0x6c, 0x1d, 0x0e, 0x7f,
++};
++
++static uint8_t popcount8(uint8_t v)
++{
++	uint8_t n = 0;
++	while (v) {
++		n = (uint8_t)(n + (v & 1u));
++		v >>= 1;
++	}
++	return n;
++}
++
++// Nearest Hamming(7,4) codeword, correcting any single-bit error. The receiver's copy of the trailer goes through the
++// same channel and has no Reed-Solomon parity of its own.
++static uint8_t hamming74_decode(uint8_t b)
++{
++	b &= 0x7fu;
++	uint8_t best = 0;
++	int bestd = 8;
++	for (int v = 0; v < 16; v++) {
++		int d = popcount8((uint8_t)(b ^ hamming74[v]));
++		if (d < bestd) {
++			bestd = d;
++			best = (uint8_t)v;
++		}
++	}
++	return best;
++}
++
++static void crc_tail(uint8_t *out, uint16_t crc)
++{
++	out[0] = hamming74[(crc >> 12) & 0x0fu];
++	out[1] = hamming74[(crc >> 8) & 0x0fu];
++	out[2] = hamming74[(crc >> 4) & 0x0fu];
++	out[3] = hamming74[crc & 0x0fu];
++}
++
++static uint16_t crc_tail_decode(const uint8_t *in)
++{
++	return (uint16_t)(((uint16_t)hamming74_decode(in[0]) << 12) |
++			  ((uint16_t)hamming74_decode(in[1]) << 8) |
++			  ((uint16_t)hamming74_decode(in[2]) << 4) |
++			  hamming74_decode(in[3]));
++}
++
 +// --- payload block sizing ---
 +
 +typedef struct {
@@ -1226,7 +1302,7 @@
 +	}
 +}
 +
-+size_t il2p_encode(const uint8_t *ax25, size_t n, bool max_fec, uint8_t *out, size_t max)
++size_t il2p_encode(const uint8_t *ax25, size_t n, bool max_fec, bool crc, uint8_t *out, size_t max)
 +{
 +	if (ax25 == NULL || out == NULL || n < 14 || n > IL2P_MAX_PAYLOAD)
 +		return 0;
@@ -1234,7 +1310,8 @@
 +	int enc_payload = payload_compute(&bl, (int)n, max_fec);
 +	if (enc_payload < 0)
 +		return 0;
-+	size_t total = 1 + IL2P_SYNC_SIZE + IL2P_HEADER_SIZE + IL2P_HEADER_PARITY + (size_t)enc_payload;
++	size_t total = 1 + IL2P_SYNC_SIZE + IL2P_HEADER_SIZE + IL2P_HEADER_PARITY + (size_t)enc_payload +
++		       (crc ? IL2P_CRC_SIZE : 0u);
 +	if (total > max)
 +		return 0;
 +
@@ -1266,12 +1343,17 @@
 +		p += bl.small + bl.parity;
 +		in += bl.small;
 +	}
++	if (crc) {
++		crc_tail(p, ax25_fcs(ax25, n));
++		p += IL2P_CRC_SIZE;
++	}
++	(void)p;
 +	return total;
 +}
 +
 +// --- receive ---
 +
-+enum { IL2P_SEARCH, IL2P_HEADER, IL2P_PAYLOAD };
++enum { IL2P_SEARCH, IL2P_HEADER, IL2P_PAYLOAD, IL2P_TAIL };
 +
 +void il2p_rec_init(il2p_rec_t *r, il2p_frame_fn fn, void *ctx)
 +{
@@ -1287,6 +1369,14 @@
 +	r->bc = 0;
 +	r->hc = 0;
 +	r->pc = 0;
++	r->tc = 0;
++}
++
++static void il2p_deliver(il2p_rec_t *r)
++{
++	r->frames++;
++	if (r->fn != NULL)
++		r->fn(r->decoded, (size_t)r->frame_len, r->ctx);
 +}
 +
 +static void il2p_byte(il2p_rec_t *r, uint8_t b)
@@ -1360,12 +1450,39 @@
 +			p += n + bl.parity;
 +		}
 +		if (ok && off == r->frame_len) {
-+			r->frames++;
-+			if (r->fn != NULL)
-+				r->fn(r->decoded, (size_t)off, r->ctx);
++			// The header does not say whether an IL2P+CRC trailer follows. Hold the decoded frame for a few
++			// byte times: a trailer confirms it, a 0x55 preamble says the peer is plain IL2P, and the tick
++			// timeout releases a final plain frame that has nothing after it.
++			r->state = IL2P_TAIL;
++			r->tc = 0;
++			r->tail_ms = r->now_ms;
 +		} else {
 +			r->errors++;
++			il2p_reset(r);
 +		}
++		return;
++	}
++	if (r->state == IL2P_TAIL) {
++		if (r->tc == 0 && b == IL2P_PREAMBLE) {
++			// Plain IL2P: the next frame's preamble starts where a CRC trailer would be. Keep this byte
++			// in the sync search.
++			il2p_deliver(r);
++			r->state = IL2P_SEARCH;
++			r->bc = 0;
++			r->acc = IL2P_PREAMBLE;
++			return;
++		}
++		r->tail[r->tc++] = b;
++		if (r->tc < IL2P_CRC_SIZE)
++			return;
++		uint16_t want = ax25_fcs(r->decoded, r->frame_len);
++		if (crc_tail_decode(r->tail) == want)
++			r->crc_ok++;
++		else
++			r->crc_bad++;
++		// Reed-Solomon already validated the frame. A bad trailer is reported but does not hide the
++		// payload; both the NinoTNC lineage and Dire Wolf do the same when the CRC is optional.
++		il2p_deliver(r);
 +		il2p_reset(r);
 +	}
 +}
@@ -1408,9 +1525,21 @@
 +		il2p_byte(r, r->byte);
 +	}
 +}
++
++void il2p_rec_tick(il2p_rec_t *r, uint32_t now_ms)
++{
++	r->now_ms = now_ms;
++	if (r->state == IL2P_TAIL && (uint32_t)(now_ms - r->tail_ms) >= IL2P_TAIL_MS) {
++		il2p_deliver(r);
++		il2p_reset(r);
++	}
++}
+diff --git a/core/aprs/il2p.h b/core/aprs/il2p.h
+new file mode 100644
+index 0000000..8aaae7f
 --- /dev/null
 +++ b/core/aprs/il2p.h
-@@ -0,0 +1,53 @@
+@@ -0,0 +1,63 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// IL2P framing, type 0 transparent AX.25 encapsulation. The KISS host frame is the AX.25 frame without FCS; the
 +// radio adds the IL2P header, Reed-Solomon parity, scrambler, preamble and sync word. Receive is the inverse and
@@ -1431,14 +1560,17 @@
 +#define IL2P_MAX_PARITY		16u
 +#define IL2P_MAX_BLOCKS		5u
 +#define IL2P_MAX_ENCODED_PAYLOAD	(IL2P_MAX_PAYLOAD + IL2P_MAX_BLOCKS * IL2P_MAX_PARITY)
-+#define IL2P_MAX_FRAME		(1u + IL2P_SYNC_SIZE + IL2P_HEADER_SIZE + IL2P_HEADER_PARITY + IL2P_MAX_ENCODED_PAYLOAD)
++#define IL2P_CRC_SIZE		4u	// four Hamming(7,4) bytes carrying CRC-16/X.25 (IL2P+CRC)
++#define IL2P_MAX_FRAME		(1u + IL2P_SYNC_SIZE + IL2P_HEADER_SIZE + IL2P_HEADER_PARITY + IL2P_MAX_ENCODED_PAYLOAD + IL2P_CRC_SIZE)
++#define IL2P_TAIL_MS		120u	// deliver a plain frame this long after the payload if no CRC follows
 +
 +typedef void (*il2p_frame_fn)(const uint8_t *frame, size_t n, void *ctx);
 +
 +// Encode an AX.25 frame (addresses, control, PID, information; no FCS) as IL2P into out. The result starts with the
-+// 0x55 preamble and the 3-byte sync word. Returns the byte count, or 0 if it does not fit / the frame is out of range.
-+// The maximum AX.25 frame for a 1200 baud KISS TNC is 330 bytes, well inside IL2P's 1023.
-+size_t il2p_encode(const uint8_t *ax25, size_t n, bool max_fec, uint8_t *out, size_t max);
++// 0x55 preamble and the 3-byte sync word. With crc, the IL2P+CRC variant appends CRC-16/X.25 as four Hamming(7,4)
++// bytes after the payload blocks (the NinoTNC extension). Returns the byte count, or 0 if it does not fit / the frame
++// is out of range. The maximum AX.25 frame for a 1200 baud KISS TNC is 330 bytes, well inside IL2P's 1023.
++size_t il2p_encode(const uint8_t *ax25, size_t n, bool max_fec, bool crc, uint8_t *out, size_t max);
 +
 +// Receive bits (not bytes), as the modem produces them. The demodulator feeds one bit per call, oldest first.
 +typedef struct {
@@ -1451,22 +1583,32 @@
 +	uint8_t hc;		// header bytes collected
 +	uint8_t payload[IL2P_MAX_ENCODED_PAYLOAD];
 +	uint8_t decoded[IL2P_MAX_PAYLOAD];
++	uint8_t tail[IL2P_CRC_SIZE];	// IL2P+CRC bytes after the payload
++	uint8_t tc;
++	uint32_t tail_ms;	// when the payload ended, for the plain-frame timeout
++	uint32_t now_ms;
 +	uint16_t pc;		// payload bytes collected
 +	uint16_t plen;		// encoded payload length expected
 +	uint16_t frame_len;	// decoded AX.25 length expected
 +	uint8_t max_fec;	// the header's FEC level
 +	il2p_frame_fn fn;
 +	void *ctx;
-+	uint32_t frames, errors;
++	uint32_t frames, errors, crc_ok, crc_bad;
 +} il2p_rec_t;
 +
 +void il2p_rec_init(il2p_rec_t *r, il2p_frame_fn fn, void *ctx);
 +void il2p_rec_bit(il2p_rec_t *r, bool bit);
++// Call periodically with the millisecond clock. A plain IL2P frame has no trailer, so after the payload the receiver
++// waits briefly for an IL2P+CRC trailer before delivering it; the timeout is what lets a final plain frame through.
++void il2p_rec_tick(il2p_rec_t *r, uint32_t now_ms);
 +
 +#endif
+diff --git a/core/aprs/psk.c b/core/aprs/psk.c
+new file mode 100644
+index 0000000..e07d2b5
 --- /dev/null
 +++ b/core/aprs/psk.c
-@@ -0,0 +1,377 @@
+@@ -0,0 +1,423 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "aprs/psk.h"
 +#include <string.h>
@@ -1539,6 +1681,12 @@
 +	return (uint32_t)(((uint64_t)hz << 32) / rate);
 +}
 +
++// V.26A (NinoTNC, QtSoundModem) sits on 1500 Hz; V.26B and V.27 use the 1800 Hz audio carrier.
++static uint32_t carrier_hz(uint8_t speed)
++{
++	return speed == 3 ? 1500u : PSK_CARRIER_HZ;
++}
++
 +static bool get_bit(const uint8_t *b, uint32_t i, bool msb)
 +{
 +	return msb ? (b[i >> 3] >> (7u - (i & 7u))) & 1u : (b[i >> 3] >> (i & 7u)) & 1u;
@@ -1579,7 +1727,7 @@
 +	m->rate = rate;
 +	m->speed = speed;
 +	m->msb = msb;
-+	m->inc = phase_inc(PSK_CARRIER_HZ, rate);
++	m->inc = phase_inc(carrier_hz(speed), rate);
 +	m->pos_inc = (uint32_t)(((uint64_t)symbol_rate(speed) << 32) / rate);
 +	m->rect = speed == 2;
 +}
@@ -1597,6 +1745,8 @@
 +	}
 +	if (m->speed == 2)
 +		m->sym_phase += (uint32_t)gray2phase_v27[v] * (1u << 29);	// 45 degree steps
++	else if (m->speed == 3)
++		m->sym_phase += (uint32_t)gray2phase_v26[v] * (1u << 30);	// V.26A, 90 degree steps
 +	else
 +		m->sym_phase += (uint32_t)gray2phase_v26[v] * (1u << 30) + (1u << 29);	// V.26B, 45 degrees
 +	uint32_t r = m->next_sym % (sizeof m->sym_i / sizeof m->sym_i[0]);
@@ -1681,7 +1831,11 @@
 +static uint8_t phase_index(int32_t dot, int32_t cross, uint8_t speed)
 +{
 +	uint8_t p = phase_octant(dot, cross);
-+	return speed == 2 ? p : (uint8_t)(((p + 7u) & 7u) >> 1);
++	if (speed == 2)
++		return p;
++	if (speed == 3)
++		return (uint8_t)(p >> 1);	// V.26A: symbols on 0/90/180/270
++	return (uint8_t)(((p + 7u) & 7u) >> 1);	// V.26B: symbols on 45/135/225/315
 +}
 +
 +// 2400 QPSK uses the RRC matched filter. 4800 8PSK is Direwolf's rectangular V.27,
@@ -1721,7 +1875,7 @@
 +	d->speed = speed;
 +	d->fn = fn;
 +	d->ctx = ctx;
-+	d->inc = phase_inc(PSK_CARRIER_HZ, rate);
++	d->inc = phase_inc(carrier_hz(speed), rate);
 +	uint32_t sr = symbol_rate(speed);
 +	// Q16.16 samples per symbol; the rounding is under 2e-5 samples a symbol
 +	d->sym_inc = (uint32_t)(((uint64_t)rate << 16) / sr);
@@ -1821,6 +1975,40 @@
 +
 +	if (d->next_q <= ((int64_t)d->sample << 16)) {
 +		int64_t t = d->next_q;
++		if (d->speed == 3) {
++			// V.26A symbols sit on the I/Q axes. Its quarter-symbol power comparison
++			// is data-dependent, and a half-symbol error at an axis is a closed eye.
++			// Wait for the late quarter sample, pick the strongest of the three
++			// phases, and decode there: the pulse centre is the unique maximum.
++			if (((int64_t)d->sample << 16) < t + d->quarter_inc) {
++				d->sample++;
++				return;
++			}
++			int64_t p0 = out_power(d, t);
++			int64_t pm = out_power(d, t - d->quarter_inc);
++			int64_t pp = out_power(d, t + d->quarter_inc);
++			int64_t ts = t;
++			if (pm > p0 + p0 / 4 && pm >= pp)
++				ts = t - d->quarter_inc;
++			else if (pp > p0 + p0 / 4)
++				ts = t + d->quarter_inc;
++			// An exact half-symbol offset is a null: the two quarter samples are
++			// equal. On a real signal noise breaks the tie; a noiseless loopback
++			// at exactly T/2 is the one case this detector does not resolve.
++			int32_t i = out_at(d, ts, false), q = out_at(d, ts, true);
++			if (d->started) {
++				int32_t dot = i * d->prev_i + q * d->prev_q;
++				int32_t cross = q * d->prev_i - i * d->prev_q;
++				uint8_t p = phase_index(dot, cross, d->speed);
++				emit_bits(d, phase_to_gray_v26[p]);
++			}
++			d->prev_i = i;
++			d->prev_q = q;
++			d->started = true;
++			d->next_q = ts + d->sym_inc;
++			d->sample++;
++			return;
++		}
 +		int32_t i = out_at(d, t, false), q = out_at(d, t, true);
 +		if (d->started) {
 +			int32_t dot = i * d->prev_i + q * d->prev_q;
@@ -1844,11 +2032,18 @@
 +	while (n--)
 +		sample(d, *s++);
 +}
+diff --git a/core/aprs/psk.h b/core/aprs/psk.h
+new file mode 100644
+index 0000000..58585ac
 --- /dev/null
 +++ b/core/aprs/psk.h
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,84 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
-+// 2400 bps QPSK (V.26B) and 4800 bps 8PSK (V.27) on 1800 Hz audio, for the transparent KISS TNC.
++// 2400 bps QPSK and 4800 bps 8PSK (V.27) audio, for the transparent KISS TNC.
++//
++// 2400 has two variants: V.26B (1800 Hz carrier, 45-degree constellation) is the MFJ-2400 and
++// Dire Wolf -J mode; V.26A (1500 Hz carrier, classic constellation) is what NinoTNC and
++// QtSoundModem use. 4800 V.27 is 8PSK on 1800 Hz.
 +//
 +// The modulator shapes the symbol phases with a root-raised-cosine pulse (alpha 0.5) so the
 +// waveform is band limited to 600..3000 Hz, which is what the HR_C7000 discriminator tap passes.
@@ -1864,7 +2059,8 @@
 +
 +#define PSK_CARRIER_HZ	1800u
 +
-+// speed: 1 = 2400 bps QPSK (1200 symbols/s), 2 = 4800 bps 8PSK (1600 symbols/s)
++// speed: 1 = 2400 bps QPSK V.26B (1200 symbols/s, 1800 Hz), 2 = 4800 bps 8PSK V.27
++// (1600 symbols/s, 1800 Hz), 3 = 2400 bps QPSK V.26A (1200 symbols/s, 1500 Hz, NinoTNC)
 +typedef struct {
 +	uint32_t rate;
 +	uint32_t phase;		// carrier NCO
@@ -1926,9 +2122,11 @@
 +void psk_demod(psk_demod_t *d, const int16_t *s, size_t n);
 +
 +#endif
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 84a5252..53d75f8 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
-@@ -6666,8 +6666,21 @@
+@@ -6666,8 +6666,21 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		if (now_ms - sm->aprs_ms < APRS_KEYUP_MS) {
  			return;
  		}
@@ -1952,21 +2150,25 @@
  			aprs_rf_end(sm, APRS_RF_NO_AFSK, now_ms);
  			return;
  		}
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+index 7043043..db72e53 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
-@@ -444,6 +444,11 @@
+@@ -444,6 +444,13 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
  #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
  #define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
-+#define SETTINGS_NET_KISS_SPEED		0x30u	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
++#define SETTINGS_NET_KISS_SPEED		0x30u	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK (V.26B),
++						// 2 = 4800 8PSK (V.27), 3 = 2400 QPSK-A (V.26A)
 +#define SETTINGS_NET_KISS_SPEED_SHIFT	4
 +#define SETTINGS_NET_KISS_IL2P		0x40u	// the KISS TNC uses IL2P framing/FEC, not AX.25 HDLC
 +#define SETTINGS_NET_KISS_FX25		0x80u	// the KISS TNC uses FX.25 framing/FEC
-+#define SETTINGS_NET_KISS_FEC		0xC0u	// both FEC bits: 0 = AX.25, 0x40 = IL2P, 0x80 = FX.25
++#define SETTINGS_NET_KISS_FEC		0xC0u	// both FEC bits: 0 = AX.25, 0x40 = IL2P, 0x80 = FX.25,
++						// 0xC0 = IL2P+CRC (the NinoTNC 32-bit-wire trailer)
  
  // The transparent KISS TNC (Tools > KISS on USB): one port, 1200 baud Bell 202 AFSK on the current FM channel. The
  // host owns AX.25; the radio only frames and modulates. Kept in net_flags so settings_t stays 460 bytes.
-@@ -453,6 +458,29 @@
+@@ -453,6 +460,34 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
  	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
  				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
  }
@@ -1980,25 +2182,32 @@
 +	s->net_flags = (uint8_t)((s->net_flags & ~SETTINGS_NET_KISS_SPEED) |
 +				 ((speed & 3u) << SETTINGS_NET_KISS_SPEED_SHIFT));
 +}
-+// KISS FEC: 0 = plain AX.25, 1 = FX.25, 2 = IL2P
++// KISS FEC: 0 = plain AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
 +static inline uint8_t settings_kiss_fec(const settings_t *s)
 +{
 +	uint8_t f = s->net_flags & SETTINGS_NET_KISS_FEC;
++	if (f == (SETTINGS_NET_KISS_IL2P | SETTINGS_NET_KISS_FX25))
++		return 3;
 +	return f == SETTINGS_NET_KISS_IL2P ? 2 : f == SETTINGS_NET_KISS_FX25 ? 1 : 0;
 +}
 +static inline void settings_set_kiss_fec(settings_t *s, uint8_t fec)
 +{
-+	s->net_flags = (uint8_t)((s->net_flags & ~SETTINGS_NET_KISS_FEC) |
-+		(fec == 2 ? SETTINGS_NET_KISS_IL2P : fec == 1 ? SETTINGS_NET_KISS_FX25 : 0));
++	uint8_t bits = fec == 3 ? (SETTINGS_NET_KISS_IL2P | SETTINGS_NET_KISS_FX25) :
++		       fec == 2 ? SETTINGS_NET_KISS_IL2P :
++		       fec == 1 ? SETTINGS_NET_KISS_FX25 : 0;
++	s->net_flags = (uint8_t)((s->net_flags & ~SETTINGS_NET_KISS_FEC) | bits);
 +}
-+static inline bool settings_kiss_il2p(const settings_t *s) { return settings_kiss_fec(s) == 2; }
++static inline bool settings_kiss_il2p(const settings_t *s) { return settings_kiss_fec(s) >= 2; }
++static inline bool settings_kiss_il2p_crc(const settings_t *s) { return settings_kiss_fec(s) == 3; }
 +static inline void settings_set_kiss_il2p(settings_t *s, bool on) { settings_set_kiss_fec(s, on ? 2 : 0); }
  // settings_t.rs_flags
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index b70dd2a..29f7287 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -7912,32 +7912,79 @@
+@@ -7912,32 +7912,81 @@ static bool mixed_rx_start(void)
  
  // ======================= KISS TNC =======================
  
@@ -2012,6 +2221,7 @@
 +	switch (v) {
 +	case 1: return TR(KISS_SPEED_2400_QPSK, "2400 QPSK");
 +	case 2: return TR(KISS_SPEED_4800_8PSK, "4800 8PSK");
++	case 3: return "2400 QPSK-A";
 +	default: return TR(KISS_SPEED_1200_AFSK, "1200 AFSK");
 +	}
 +}
@@ -2024,6 +2234,7 @@
 +	switch (v) {
 +	case 1: return "FX.25";
 +	case 2: return "IL2P";
++	case 3: return "IL2P+CRC";
 +	default: return TR(VALUE_OFF, "Off");
  	}
 -	item_num(it, 1);
@@ -2088,14 +2299,14 @@
 +		kiss_store(UI_SET_KISS_SPEED, (ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) % 3);
 +		break;
 +	case 2:
-+		kiss_store(UI_SET_KISS_FEC, (ui_svc_setting_get(UI_SET_KISS_FEC) + 1) % 3);
++		kiss_store(UI_SET_KISS_FEC, (ui_svc_setting_get(UI_SET_KISS_FEC) + 1) % 4);
 +		break;
 +	default:
 +		break;
  	}
  }
  
-@@ -7951,7 +7998,11 @@
+@@ -7951,7 +8000,11 @@ static const char *kiss_body(void)
  	sb_init(&b, t, sizeof t);
  	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  	sb_chr(&b, ' ');
@@ -2107,9 +2318,11 @@
  	sb_chr(&b, '\n');
  	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
  	sb_chr(&b, ' ');
+diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
+index 5af5d2f..c2052d6 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
-@@ -515,6 +515,7 @@
+@@ -515,6 +515,7 @@ typedef enum {
  	UI_SET_POS_YSF_CALLS,
  	// Tools > KISS on USB: the transparent AFSK/PSK TNC on the host port (settings_t.net_flags)
  	UI_SET_KISS_TNC,
@@ -2117,9 +2330,11 @@
  	UI_SET_COUNT
  } ui_setting_t;
  
+diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
+index 6c3fc10..addb057 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -336,6 +336,12 @@
+@@ -336,6 +336,12 @@ int32_t ui_svc_setting_get(uint8_t id)
  	case UI_SET_KISS_TNC:
  		settings_read(&st);
  		return settings_kiss_tnc(&st);
@@ -2132,7 +2347,7 @@
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -619,6 +625,18 @@
+@@ -619,6 +625,18 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  		settings_end(hal_millis());
  		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
  		return true;
@@ -2151,9 +2366,11 @@
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
+diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
+index 140ac04..2a9e56d 100644
 --- a/hal/hal_afsk.h
 +++ b/hal/hal_afsk.h
-@@ -26,6 +26,12 @@
+@@ -26,6 +26,12 @@ typedef struct {
  	// is false. False when it can't (the transmitter not keyed in FM, already sending)
  	bool (*tx_start)(const uint8_t *tones, uint16_t nbits, uint16_t baud, uint16_t mark_hz, uint16_t space_hz,
  			 uint8_t level);
@@ -2166,6 +2383,8 @@
  	// Still sending
  	bool (*tx_busy)(void);
  	// Stop (early or after the end) and give the transmitter its microphone back; the core unkeys after this
+diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
+index dc9a1a0..2acbf8e 100644
 --- a/platform/hrc7000/hrc_afsk.c
 +++ b/platform/hrc7000/hrc_afsk.c
 @@ -21,6 +21,7 @@
@@ -2176,7 +2395,7 @@
  #endif
  
  static hrc7000_t *modem;
-@@ -37,12 +38,15 @@
+@@ -37,12 +38,15 @@ void hrc_afsk_attach(hrc7000_t *m, const hrc_afsk_board_t *b)
  #define DRAIN_TICKS	8u	// after the last chunk: 16 ms for what the FIFO still holds
  
  static afsk_mod_t mod;
@@ -2192,7 +2411,7 @@
  static bool done;
  static uint8_t drain;
  static bool irq_set;
-@@ -59,7 +63,9 @@
+@@ -59,7 +63,9 @@ static void fill(void)
  			if (done) {
  				return;
  			}
@@ -2203,7 +2422,7 @@
  			if (n == 0) {
  				done = true;
  				return;
-@@ -106,22 +112,11 @@
+@@ -106,22 +112,11 @@ static bool route(bool on)
  	return true;
  }
  
@@ -2228,7 +2447,7 @@
  	done = false;
  	pending = false;
  	drain = 0;
-@@ -136,6 +131,54 @@
+@@ -136,6 +131,54 @@ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark,
  	return true;
  }
  
@@ -2283,7 +2502,7 @@
  static bool tx_busy(void)
  {
  	return busy;
-@@ -189,6 +232,8 @@
+@@ -189,6 +232,8 @@ static void rx_stop(void)
  const hal_afsk_t hrc_afsk = {
  #if CONFIG_APRS_AFSK
  	.tx_start = tx_start,
@@ -2292,9 +2511,11 @@
  	.tx_busy = tx_busy,
  	.tx_stop = tx_stop,
  #endif
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+index 1f6e390..eb45ccf 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
-@@ -280,15 +280,24 @@
+@@ -280,15 +280,24 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
  	$(CC) $(CFLAGS) -DHAS_SFR -o $@ $(SFRSRC)
  
  # APRS protocol layers (AX.25, HDLC, AFSK, KISS, formats, NMEA and its satellites, beacon triggers, iGate rules)
@@ -2321,6 +2542,9 @@
  # The MDC-1200 burst encoder (multi-mode derivative, core/mdc) and its tones through the 1200 baud modulator
  TESTS   += mdc1200Test
  mdc1200Test: mdc1200Test.c $(CORE)/mdc/mdc1200.c $(CORE)/mdc/mdc1200.h $(APRSLIB) $(CORE)/aprs/afsk.h
+diff --git a/tests/host/fx25Test.c b/tests/host/fx25Test.c
+new file mode 100644
+index 0000000..7f05693
 --- /dev/null
 +++ b/tests/host/fx25Test.c
 @@ -0,0 +1,182 @@
@@ -2506,9 +2730,12 @@
 +	fail |= psk_loop(2, "FX.25 over 4800 8PSK");
 +	return fail;
 +}
+diff --git a/tests/host/il2pTest.c b/tests/host/il2pTest.c
+new file mode 100644
+index 0000000..fdbab22
 --- /dev/null
 +++ b/tests/host/il2pTest.c
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,310 @@
 +// IL2P type 0 framing: encode an AX.25 frame, feed the bits back through the receiver, compare; then the 1200 AFSK
 +// chain and the Reed-Solomon correction.
 +#include <stdio.h>
@@ -2533,14 +2760,21 @@
 +		memcpy(got, frame, n);
 +}
 +
++static void feed_bits(const uint8_t *enc, size_t n, il2p_rec_t *r)
++{
++	for (size_t i = 0; i < n; i++)
++		for (int b = 7; b >= 0; b--)
++			il2p_rec_bit(r, ((enc[i] >> b) & 1u) != 0);
++}
++
 +static void feed(const uint8_t *enc, size_t n, il2p_rec_t *r)
 +{
 +	il2p_rec_init(r, on_frame, NULL);
 +	got_count = 0;
 +	got_len = 0;
-+	for (size_t i = 0; i < n; i++)
-+		for (int b = 7; b >= 0; b--)
-+			il2p_rec_bit(r, ((enc[i] >> b) & 1u) != 0);
++	feed_bits(enc, n, r);
++	// A plain frame has no trailer; release it the way the radio task's tick does.
++	il2p_rec_tick(r, IL2P_TAIL_MS + 1u);
 +}
 +
 +static bool same_frame(void)
@@ -2551,7 +2785,7 @@
 +static int one(const char *name, bool max_fec)
 +{
 +	uint8_t enc[IL2P_MAX_FRAME];
-+	size_t n = il2p_encode(want, want_len, max_fec, enc, sizeof enc);
++	size_t n = il2p_encode(want, want_len, max_fec, false, enc, sizeof enc);
 +	if (n == 0) {
 +		printf("FAIL %s: encode\n", name);
 +		return 1;
@@ -2572,7 +2806,7 @@
 +	il2p_rec_t r;
 +
 +	// Auto FEC: the header has 2 parity symbols, so one bad header symbol is corrected.
-+	size_t n = il2p_encode(want, want_len, false, enc, sizeof enc);
++	size_t n = il2p_encode(want, want_len, false, false, enc, sizeof enc);
 +	enc[10] ^= 0x40;
 +	feed(enc, n, &r);
 +	if (!same_frame()) {
@@ -2582,7 +2816,7 @@
 +	printf("PASS RS: one header error corrected\n");
 +
 +	// Two header errors are beyond 2 parity symbols: the frame must be dropped.
-+	n = il2p_encode(want, want_len, false, enc, sizeof enc);
++	n = il2p_encode(want, want_len, false, false, enc, sizeof enc);
 +	enc[10] ^= 0x40;
 +	enc[11] ^= 0x01;
 +	feed(enc, n, &r);
@@ -2593,7 +2827,7 @@
 +	printf("PASS RS: two header errors dropped\n");
 +
 +	// Max FEC: a payload block has 16 parity symbols, so eight bad payload symbols are corrected.
-+	n = il2p_encode(want, want_len, true, enc, sizeof enc);
++	n = il2p_encode(want, want_len, true, false, enc, sizeof enc);
 +	for (int i = 0; i < 8; i++)
 +		enc[19 + i] ^= 0x01;	// 1 + 3 sync + 15 header = 19; the payload starts here
 +	feed(enc, n, &r);
@@ -2604,7 +2838,7 @@
 +	printf("PASS RS: eight payload errors corrected\n");
 +
 +	// Auto FEC payload has 2 parity: one payload error is corrected.
-+	n = il2p_encode(want, want_len, false, enc, sizeof enc);
++	n = il2p_encode(want, want_len, false, false, enc, sizeof enc);
 +	enc[19] ^= 0x01;
 +	feed(enc, n, &r);
 +	if (!same_frame()) {
@@ -2630,7 +2864,7 @@
 +static int psk_loop(const char *name, uint8_t speed)
 +{
 +	uint8_t enc[IL2P_MAX_FRAME];
-+	size_t n = il2p_encode(want, want_len, true, enc, sizeof enc);
++	size_t n = il2p_encode(want, want_len, true, false, enc, sizeof enc);
 +	if (n == 0 || n + 64 > sizeof enc) {
 +		printf("FAIL %s: encode\n", name);
 +		return 1;
@@ -2670,7 +2904,7 @@
 +static int afsk_loop(const char *name)
 +{
 +	uint8_t enc[IL2P_MAX_FRAME];
-+	size_t n = il2p_encode(want, want_len, false, enc, sizeof enc);
++	size_t n = il2p_encode(want, want_len, false, false, enc, sizeof enc);
 +	if (n == 0 || n + 72 > sizeof enc) {
 +		printf("FAIL %s: encode\n", name);
 +		return 1;
@@ -2707,6 +2941,97 @@
 +	return 0;
 +}
 +
++// The IL2P spec's S-frame example: CRC-16/X.25 0xF0DB encodes as Hamming bytes 7F 00 1D 2B.
++static int crc_vector(void)
++{
++	static const uint8_t sframe[15] = {
++		0x96, 0x82, 0x64, 0x88, 0x8a, 0xae, 0xe4, 0x96,
++		0x96, 0x68, 0x90, 0x8a, 0x94, 0x6f, 0x81,
++	};
++	static const uint8_t want_tail[4] = { 0x7f, 0x00, 0x1d, 0x2b };
++	uint8_t enc[IL2P_MAX_FRAME];
++	size_t n = il2p_encode(sframe, sizeof sframe, false, true, enc, sizeof enc);
++	if (n < 4 || memcmp(enc + n - 4, want_tail, 4) != 0) {
++		printf("FAIL CRC: spec S-frame trailer is %02X %02X %02X %02X\n",
++		       enc[n - 4], enc[n - 3], enc[n - 2], enc[n - 1]);
++		return 1;
++	}
++	printf("PASS CRC: spec S-frame trailer\n");
++	return 0;
++}
++
++static int crc_roundtrip(void)
++{
++	uint8_t enc[IL2P_MAX_FRAME];
++	il2p_rec_t r;
++	size_t n = il2p_encode(want, want_len, false, true, enc, sizeof enc);
++	if (n == 0) {
++		printf("FAIL CRC: encode\n");
++		return 1;
++	}
++	il2p_rec_init(&r, on_frame, NULL);
++	got_count = 0;
++	got_len = 0;
++	feed_bits(enc, n, &r);
++	if (!same_frame() || r.crc_ok != 1 || r.crc_bad != 0) {
++		printf("FAIL CRC: roundtrip frames=%d crc_ok=%u crc_bad=%u\n", got_count, r.crc_ok, r.crc_bad);
++		return 1;
++	}
++	printf("PASS CRC: IL2P+CRC roundtrip\n");
++
++	// A single-bit error in the trailer is a Hamming single-bit error: the CRC still checks.
++	n = il2p_encode(want, want_len, false, true, enc, sizeof enc);
++	enc[n - 1] ^= 0x04;
++	il2p_rec_init(&r, on_frame, NULL);
++	got_count = 0;
++	got_len = 0;
++	feed_bits(enc, n, &r);
++	if (!same_frame() || r.crc_ok != 1) {
++		printf("FAIL CRC: one trailer bit not corrected\n");
++		return 1;
++	}
++	printf("PASS CRC: one trailer bit corrected\n");
++
++	// Damage the trailer beyond Hamming: the RS-valid payload still goes to the host, and the
++	// bad CRC is reported. Both reference implementations deliver the frame in this case.
++	n = il2p_encode(want, want_len, false, true, enc, sizeof enc);
++	enc[n - 1] ^= 0x7f;
++	il2p_rec_init(&r, on_frame, NULL);
++	got_count = 0;
++	got_len = 0;
++	feed_bits(enc, n, &r);
++	if (!same_frame() || r.crc_bad != 1) {
++		printf("FAIL CRC: bad trailer frames=%d crc_bad=%u\n", got_count, r.crc_bad);
++		return 1;
++	}
++	printf("PASS CRC: bad trailer reported, frame kept\n");
++	return 0;
++}
++
++static int plain_then_next(void)
++{
++	uint8_t a[IL2P_MAX_FRAME], b[IL2P_MAX_FRAME];
++	size_t na = il2p_encode(want, want_len, false, false, a, sizeof a);
++	size_t nb = il2p_encode(want, want_len, false, false, b, sizeof b);
++	if (na == 0 || nb == 0 || na + nb > sizeof a) {
++		printf("FAIL plain pair: encode\n");
++		return 1;
++	}
++	memcpy(a + na, b, nb);
++	il2p_rec_t r;
++	il2p_rec_init(&r, on_frame, NULL);
++	got_count = 0;
++	got_len = 0;
++	feed_bits(a, na + nb, &r);
++	il2p_rec_tick(&r, IL2P_TAIL_MS + 1u);
++	if (got_count != 2 || got_len != want_len || memcmp(got, want, want_len) != 0) {
++		printf("FAIL plain pair: frames=%d len=%zu/%zu\n", got_count, got_len, want_len);
++		return 1;
++	}
++	printf("PASS plain: two back-to-back frames\n");
++	return 0;
++}
++
 +int main(void)
 +{
 +	const char *info = "IL2P framing over the DM-32UV KISS TNC";
@@ -2714,14 +3039,19 @@
 +	memcpy(want + 14, info, strlen(info));
 +	want_len = 14 + strlen(info);
 +	if (one("type 0 auto FEC", false) || one("type 0 max FEC", true) || correction() ||
++	    crc_vector() || crc_roundtrip() || plain_then_next() ||
 +	    afsk_loop("IL2P over 1200 AFSK") ||
-+	    psk_loop("IL2P over 2400 QPSK", 1) || psk_loop("IL2P over 4800 8PSK", 2))
++	    psk_loop("IL2P over 2400 QPSK", 1) || psk_loop("IL2P over 4800 8PSK", 2) ||
++	    psk_loop("IL2P over 2400 QPSK-A", 3))
 +		return 1;
 +	return 0;
 +}
+diff --git a/tests/host/pskTest.c b/tests/host/pskTest.c
+new file mode 100644
+index 0000000..753b8fd
 --- /dev/null
 +++ b/tests/host/pskTest.c
-@@ -0,0 +1,86 @@
+@@ -0,0 +1,91 @@
 +// 2400 QPSK / 4800 8PSK modulator -> demodulator loopback, including an arbitrary initial symbol
 +// clock offset (the timing loop has to pull in during the preamble).
 +#include <stdio.h>
@@ -2799,10 +3129,15 @@
 +	int t1 = 8000 * 65536 / 1200;
 +	int t2 = 8000 * 65536 / 1600;
 +	fail |= test_speed(1, "2400 QPSK", 0, 8);
++	fail |= test_speed(3, "2400 QPSK-A", 0, 8);
 +	fail |= test_speed(2, "4800 8PSK", 0, 24);
 +	fail |= test_speed(1, "2400 QPSK +T/3", t1 / 3, 24);
 +	fail |= test_speed(1, "2400 QPSK -T/3", -t1 / 3, 24);
 +	fail |= test_speed(1, "2400 QPSK +T/2", t1 / 2, 32);
++	fail |= test_speed(3, "2400 QPSK-A +T/3", t1 / 3, 24);
++	fail |= test_speed(3, "2400 QPSK-A -T/3", -t1 / 3, 24);
++	// Exactly half a symbol is the one null in the V.26A power detector; a real
++	// signal's noise breaks the tie. +-T/3 and the IL2P preamble cover acquisition.
 +	fail |= test_speed(2, "4800 8PSK +T/3", t2 / 3, 64);
 +	fail |= test_speed(2, "4800 8PSK -T/3", -t2 / 3, 64);
 +	fail |= test_speed(2, "4800 8PSK +T/2", t2 / 2, 64);

@@ -208,12 +208,14 @@ Under **Tools → KISS on USB**:
 
 | Setting | What it does |
 |---|---|
-| **Speed** | `1200 AFSK` is the standard packet mode. `2400 QPSK` is V.26B (the MFJ-2400/Direwolf `-J` variant) and `4800 8PSK` is V.27, both on an 1800 Hz carrier. |
-| **FEC** | `Off` sends ordinary AX.25 HDLC. `FX.25` adds the standard FX.25 correlation tag and Reed–Solomon check bytes around an ordinary AX.25 frame. `IL2P` adds IL2P framing and Reed–Solomon. |
+| **Speed** | `1200 AFSK` is the standard packet mode. `2400 QPSK` is V.26B (the MFJ-2400/Direwolf `-J` variant) on 1800 Hz. `2400 QPSK-A` is V.26A on 1500 Hz, the NinoTNC/QtSoundModem 2400 mode. `4800 8PSK` is V.27 on 1800 Hz. |
+| **FEC** | `Off` sends ordinary AX.25 HDLC. `FX.25` adds the standard FX.25 correlation tag and Reed–Solomon check bytes around an ordinary AX.25 frame. `IL2P` is plain IL2P (Dire Wolf). `IL2P+CRC` adds the standard trailing CRC and is the variant NinoTNC uses by default. The receiver accepts both plain and CRC IL2P, so `IL2P+CRC` talks to either reference TNC. |
 
 Both ends of a link must use the **same speed** and the **same FEC setting**.
 A 300 ms KISS TXDELAY preamble (the default) gives the 4800 timing loop enough
-symbols to lock.
+symbols to lock. `2400 QPSK-A` also wants that preamble: its V.26A timing
+detector has a null at an exact half-symbol clock offset, which a real signal's
+noise breaks but a noiseless loopback does not.
 
 ### Dire Wolf and NinoTNC
 
@@ -223,32 +225,28 @@ honest map, not a claim that every mode talks to both:
 | Mode | Dire Wolf | NinoTNC | This firmware |
 |---|---|---|---|
 | 1200 AFSK AX.25 (Bell 202) | yes | yes | yes |
-| 1200 AFSK IL2P | yes | yes, as **IL2P+CRC** | plain IL2P; the 32-bit CRC trailer is not implemented yet |
-| 2400 QPSK | V.26A (`-j`) and V.26B (`-J`) | V.26A | V.26B only |
+| 1200 AFSK IL2P | yes, plain | yes, **IL2P+CRC** | yes: `IL2P` for Dire Wolf, `IL2P+CRC` for NinoTNC; the receiver accepts both |
+| 2400 QPSK | V.26A (`-j`) and V.26B (`-J`) | V.26A at 1500 Hz | both: `2400 QPSK` is V.26B, `2400 QPSK-A` is V.26A |
 | 4800 | V.27 8PSK | GFSK RUH-4800 | V.27 only |
 | 4800 GFSK RUH-4800 | yes (Dire Wolf/QtSM RUH) | yes | not implemented |
 | 9600 G3RUH | yes | yes | no: the DM-32UV tap is 8 kHz, 0-3 kHz |
 | FX.25 | yes | no | yes |
-| 2400 V.26A, 3600 QPSK, 9600 GFSK, 19200 4FSK | no | yes | not implemented |
+| 3600 QPSK, 9600 GFSK, 19200 4FSK | no | yes | not implemented |
 
-So the current firmware's **1200 AFSK AX.25** is the one mode that talks to
-both reference TNCs. **2400 QPSK** and **4800 8PSK** are Dire Wolf modes; they
-have been checked against Dire Wolf `-B 2400 -J` and `-B 4800` in both
-directions, but NinoTNC uses V.26A and GFSK at those rates, so they do not
-talk to NinoTNC. **FX.25** is Dire Wolf only; NinoTNC uses IL2P. The current
-**IL2P** is plain IL2P, not NinoTNC's IL2P+CRC; the extra 32-bit trailer is the
-next thing to add before claiming NinoTNC 1200 IL2P interoperability.
+**1200 AFSK AX.25** talks to both reference TNCs. **1200 IL2P** now does too:
+use `IL2P` for a plain-IL2P Dire Wolf and `IL2P+CRC` for NinoTNC's default; the
+receiver reads either. **2400 QPSK** has both variants: `2400 QPSK` is the
+V.26B/MFJ/Direwolf `-J` mode (checked in both directions), and `2400 QPSK-A`
+is the V.26A/1500 Hz mode for NinoTNC and QtSoundModem. **4800 8PSK** is
+V.27, checked against Dire Wolf `-B 4800`; NinoTNC's 4800 is GFSK, which is
+not implemented. **FX.25** is Dire Wolf only.
 
-The highest-value additions, in order, are:
-
-1. **IL2P+CRC** (32-bit trailing CRC, receive both CRC and plain): makes 1200
-   IL2P talk to NinoTNC and Dire Wolf.
-2. **V.26A 2400**: the variant NinoTNC and older Dire Wolf use; our V.26B is
-   the MFJ-2400/newer Dire Wolf variant.
-3. **RUH-4800 GFSK**: supported by both Dire Wolf/QtSM and NinoTNC and fits the
-   0-3 kHz tap; a better common 4800 mode than V.27 8PSK.
-4. **9600 G3RUH**: both reference TNCs have it, but the DM-32UV tap cannot pass
-   its 4.8 kHz baseband. This is a hardware limit, not a software one.
+The next speed addition is **RUH-4800 GFSK**, the 4800 mode both Dire Wolf and
+NinoTNC support and the only one that fits the 0-3 kHz tap. It is a new
+baseband modem, and the KISS speed field has no spare value, so it needs a
+small settings migration as well; it is better done after the current modes
+are validated on air. **9600 G3RUH** is a hardware limit: the DM-32UV tap
+cannot pass its 4.8 kHz baseband.
 
 FX.25 is kept for Dire Wolf compatibility. It is a single RS block, so a full
 256-byte-information AX.25 frame does not fit; the radio falls back to plain
@@ -283,8 +281,9 @@ network.
 
 - A transparent KISS TNC on the current FM channel: raw AX.25 frames, no APRS
   policy, the channel's frequency, power, bandwidth and tone.
-- 1200 AFSK, plus experimental 2400 QPSK and 4800 8PSK on 1800 Hz.
-- Optional FX.25 or IL2P framing with Reed–Solomon error correction.
+- 1200 AFSK, 2400 QPSK (V.26B or the V.26A/1500 Hz variant), and 4800 8PSK
+  (V.27).
+- Optional FX.25, IL2P or IL2P+CRC framing with Reed–Solomon error correction.
 - The HDLC decoder accepts 17-byte supervisory frames (`RR`, `REJ`, `UA`), so
   connected-mode transfers no longer stall at the first ACK.
 - After a KISS transmission the receiver is restored directly, so the radio
@@ -307,8 +306,8 @@ fit in one transmission.
 
 FX.25 uses one Reed-Solomon block, so a frame larger than about 239 bytes
 after bit stuffing does not fit. The radio then falls back to plain AX.25 for
-that frame, as Direwolf does; use FEC off or IL2P if your v2.2 host needs the
-full 256-byte information field with error correction.
+that frame, as Direwolf does; use FEC off, IL2P or IL2P+CRC if your v2.2 host
+needs the full 256-byte information field with error correction.
 ## Troubleshooting
 
 **The flasher does not see the radio.**
