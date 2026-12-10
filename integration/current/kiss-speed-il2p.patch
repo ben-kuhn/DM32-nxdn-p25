@@ -182,7 +182,7 @@ index 615da74..de2148c 100644
  	uint8_t persist;
  	uint16_t slot_ms;
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 649c6fa..05f0753 100644
+index 649c6fa..bfcf29f 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -908,6 +908,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
@@ -239,7 +239,7 @@ index 649c6fa..05f0753 100644
 +	bool fx25 = fec == 1;
 +	uint8_t speed = !sonde && aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
 +	bool psk = speed != 0;
-+	if (il2p)
++	if (il2p && aprs_s.rx_running)
 +		il2p_rec_tick(&aprs_s.il2p, now_ms);	// release a plain frame that has no CRC trailer
  	// In KISS TNC mode the demodulator follows the current FM channel/VFO; otherwise only the APRS frequency.
  	bool want = sonde || (r->fm_rx && r->rx_hz != 0 && (own || rx_by_stream()) &&
