@@ -128,21 +128,22 @@ index f120e53..346587f 100644
  // The HDLC decoders' frames with a bad FCS and aborts, summed over the paths
  uint32_t afsk_demod_fcs_errors(const afsk_demod_t *d);
 diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
-index a0fa659..07b1c83 100644
+index a0fa659..9ba8146 100644
 --- a/core/aprs/aprs.c
 +++ b/core/aprs/aprs.c
-@@ -45,6 +45,10 @@ void aprs_cfg_default(aprs_cfg_t *c)
+@@ -45,6 +45,11 @@ void aprs_cfg_default(aprs_cfg_t *c)
  static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
  {
  	aprs_cfg_default(c);
 +	// The KISS TNC lives in net_flags, not in the APRS record: load it even before the first APRS save.
 +	c->kiss = settings_kiss_tnc(s);
 +	c->kiss_speed = settings_kiss_speed(s);
++	c->kiss_mod = settings_kiss_mod(s);
 +	c->kiss_fec = settings_kiss_fec(s);
  	if (s->aprs_stored != 1) {
  		return;
  	}
-@@ -54,7 +58,6 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+@@ -54,7 +59,6 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
  	c->compressed = (f & SETTINGS_APRS_COMPRESSED) != 0;
  	c->after_ptt = (f & SETTINGS_APRS_AFTER_PTT) != 0;
  	c->boot = (f & SETTINGS_APRS_BOOT) != 0;
@@ -150,39 +151,41 @@ index a0fa659..07b1c83 100644
  	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
  	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
  	c->rx_mute = (f2 & SETTINGS_APRS2_RX_MUTE) != 0;
-@@ -92,6 +95,8 @@ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
+@@ -92,6 +96,9 @@ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
  {
  	position_cfg_store(s);
  	settings_set_kiss_tnc(s, c->kiss);	// Tools > KISS on USB (settings_t.net_flags)
 +	settings_set_kiss_speed(s, c->kiss_speed);
++	settings_set_kiss_mod(s, c->kiss_mod);
 +	settings_set_kiss_fec(s, c->kiss_fec);
  	s->aprs_flags = (uint8_t)((c->tx_on ? SETTINGS_APRS_TX : 0) | (c->smart ? SETTINGS_APRS_SMART : 0) |
  				  (c->compressed ? SETTINGS_APRS_COMPRESSED : 0) |
  				  (c->after_ptt ? SETTINGS_APRS_AFTER_PTT : 0) | (c->boot ? SETTINGS_APRS_BOOT : 0) |
 diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
-index 615da74..de2148c 100644
+index 615da74..bac46c7 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
-@@ -66,6 +66,8 @@ typedef struct {
+@@ -66,6 +66,9 @@ typedef struct {
  	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
  	uint32_t dmr_dst;	// destination ID (private call)
  	bool kiss;		// the transparent KISS TNC is on (Tools > KISS on USB; settings_t.net_flags)
-+	uint8_t kiss_speed;	// KISS modem: 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
++	uint8_t kiss_speed;	// KISS speed: 0 = 1200, 1 = 2400, 2 = 4800 baud
++	uint8_t kiss_mod;		// KISS modulation: SETTINGS_KISS_MOD_*
 +	uint8_t kiss_fec;		// KISS FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
  	bool to_is;		// our beacons to APRS-IS through the host helper
  	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
  	bool rx_mute;		// silence the speaker on that frequency
-@@ -179,6 +181,8 @@ typedef struct {
+@@ -179,6 +182,8 @@ typedef struct {
  	const uint8_t *tones;
  	uint16_t nbits;
  	bool kiss;
-+	uint8_t kiss_speed;	// 0 = 1200 AFSK, 1 = 2400 QPSK, 2 = 4800 8PSK
++	uint8_t kiss_speed;	// PSK modem code: 0 = AFSK, 1 = QPSK-B, 2 = 8PSK, 3 = QPSK-A
 +	uint8_t kiss_fec;		// FEC on the air: 0 = AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
  	bool fullduplex;		// KISS 5: no clear-carrier check before keying
  	uint8_t persist;
  	uint16_t slot_ms;
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 649c6fa..bfcf29f 100644
+index 649c6fa..c328985 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -908,6 +908,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
@@ -230,7 +233,7 @@ index 649c6fa..bfcf29f 100644
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
  			if (!aprs_s.rx_packet_seen || now_ms - aprs_s.rx_packet_last_ms >= RX_PACKET_GAP_MS) {
  				aprs_s.rx_packet_ms = now_ms;
-@@ -1041,11 +1067,18 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1041,10 +1067,21 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  	bool own = rx_by_board();
  	bool sonde = !aprs_s.cfg.kiss && r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
@@ -238,27 +241,29 @@ index 649c6fa..bfcf29f 100644
 +	bool il2p = fec >= 2;
 +	bool fx25 = fec == 1;
 +	uint8_t speed = !sonde && aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
-+	bool psk = speed != 0;
++	uint8_t mod = !sonde && aprs_s.cfg.kiss ? aprs_s.cfg.kiss_mod : SETTINGS_KISS_MOD_AFSK;
++	bool psk = mod == SETTINGS_KISS_MOD_QPSK_A || mod == SETTINGS_KISS_MOD_QPSK_B ||
++		   mod == SETTINGS_KISS_MOD_8PSK;
++	uint8_t psk_speed = mod == SETTINGS_KISS_MOD_QPSK_A ? 3 : mod == SETTINGS_KISS_MOD_QPSK_B ? 1 : 2;
 +	if (il2p && aprs_s.rx_running)
 +		il2p_rec_tick(&aprs_s.il2p, now_ms);	// release a plain frame that has no CRC trailer
  	// In KISS TNC mode the demodulator follows the current FM channel/VFO; otherwise only the APRS frequency.
  	bool want = sonde || (r->fm_rx && r->rx_hz != 0 && (own || rx_by_stream()) &&
  			     (aprs_s.cfg.kiss || r->rx_hz == aprs_rx_freq()));
 -	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde ||
--	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
 +	if (aprs_s.rx_running && (aprs_s.sonde_running != sonde || aprs_s.rx_fec != fec ||
-+	    aprs_s.rx_psk != psk || aprs_s.rx_speed != speed || (sonde && aprs_s.sonde_hz != r->rx_hz)))
++	    aprs_s.rx_psk != psk || aprs_s.rx_speed != speed || aprs_s.rx_mod != mod ||
+ 	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
  	if (!want) {
- 		aprs_rx_stop();
-@@ -1061,7 +1094,25 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1061,7 +1098,26 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  			aprs_s.scope_count = 0;
  			UNLOCK();
  		}
 -		aprs_s.rx_running = sonde || afsk_demod_init(&aprs_s.demod, own ? h->rx_rate_hz : 8000u, demod_frame, NULL);
 +		uint32_t rate = own ? h->rx_rate_hz : 8000u;
 +		if (psk) {
-+			psk_demod_init(&aprs_s.psk, rate, speed,
++			psk_demod_init(&aprs_s.psk, rate, psk_speed,
 +				il2p ? il2p_bit : fx25 ? fx25_bit : psk_hdlc_bit, NULL);
 +			if (fec == 0)
 +				hdlc_dec_init(&aprs_s.psk_hdlc);
@@ -270,6 +275,7 @@ index 649c6fa..bfcf29f 100644
 +		}
 +		aprs_s.rx_psk = psk;
 +		aprs_s.rx_speed = speed;
++		aprs_s.rx_mod = mod;
 +		aprs_s.rx_fec = fec;
 +		if (il2p)
 +			il2p_rec_init(&aprs_s.il2p, demod_frame, NULL);
@@ -278,11 +284,15 @@ index 649c6fa..bfcf29f 100644
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1177,6 +1228,60 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1177,6 +1233,64 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		UNLOCK();
  		return false;
  	}
 +	uint8_t fec = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_fec : 0;
++	uint8_t mod = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_mod : SETTINGS_KISS_MOD_AFSK;
++	bool psk = mod == SETTINGS_KISS_MOD_QPSK_A || mod == SETTINGS_KISS_MOD_QPSK_B ||
++		   mod == SETTINGS_KISS_MOD_8PSK;
++	uint8_t psk_speed = mod == SETTINGS_KISS_MOD_QPSK_A ? 3 : mod == SETTINGS_KISS_MOD_QPSK_B ? 1 : 2;
 +	if (aprs_s.cfg.kiss && fec != 0) {
 +		// FEC framing: the radio wraps the AX.25 frame and hands the bits to the selected modem
 +		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
@@ -325,7 +335,7 @@ index 649c6fa..bfcf29f 100644
 +			job->tones = aprs_s.tones;
 +			job->nbits = (uint16_t)nbits;
 +			job->kiss = true;
-+			job->kiss_speed = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
++			job->kiss_speed = psk ? psk_speed : 0;
 +			job->kiss_fec = fec;
 +			job->fullduplex = aprs_s.tnc_fullduplex;
 +			job->persist = aprs_s.tnc_persist;
@@ -339,17 +349,17 @@ index 649c6fa..bfcf29f 100644
  	uint8_t txdelay = aprs_s.cfg.kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
  	uint16_t tail = aprs_s.cfg.kiss ?
  		hdlc_flags_for_ms((uint16_t)(aprs_s.tnc_txtail * 10u), AFSK_BAUD, 1u) : TAIL_FLAGS;
-@@ -1224,6 +1329,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1224,6 +1338,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  	job->tones = aprs_s.tones;
  	job->nbits = (uint16_t)e.nbits;
  	job->kiss = aprs_s.cfg.kiss;
-+	job->kiss_speed = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_speed : 0;
++	job->kiss_speed = psk ? psk_speed : 0;
 +	job->kiss_fec = 0;
  	job->fullduplex = aprs_s.cfg.kiss && aprs_s.tnc_fullduplex;
  	job->persist = aprs_s.cfg.kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
  	job->slot_ms = aprs_s.cfg.kiss ? aprs_s.tnc_slot_ms : APRS_CSMA_SLOT_MS;
 diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
-index 0d92ab8..7a19765 100644
+index 0d92ab8..c65b076 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
 @@ -15,7 +15,10 @@
@@ -363,17 +373,18 @@ index 0d92ab8..7a19765 100644
  
  #define TONES_BYTES	480		// one transmission: a max frame, 300 ms preamble and 500 ms tail
  // One 8-slot pool for both directions: the link is half duplex, so a full mod-8 host window and its received
-@@ -56,6 +59,9 @@ typedef struct {
+@@ -56,6 +59,10 @@ typedef struct {
  	uint8_t taken;		// frames in the transmission under way
  	uint32_t rf_next_ms;	// no transmission before
  	uint8_t tones[TONES_BYTES];
 +	il2p_rec_t il2p;		// IL2P receive state (the KISS TNC's framing)
 +	fx25_rec_t fx25;		// FX.25 receive state (the KISS TNC's framing)
 +	uint8_t rx_fec;		// receive FEC: 0 = AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
++	uint8_t rx_mod;		// receive modulation: SETTINGS_KISS_MOD_*
  	struct {
  		bool active;
  		char to[AX25_CALL_LEN + 4];
-@@ -86,6 +92,10 @@ typedef struct {
+@@ -86,6 +93,10 @@ typedef struct {
  	uint8_t nmsg;
  	aprs_dedup_t dedup_gate, dedup_digi, dedup_is;
  	afsk_demod_t demod;
@@ -386,10 +397,10 @@ index 0d92ab8..7a19765 100644
  	int16_t scope_samples[APRS_SCOPE_SAMPLES];
 diff --git a/core/aprs/fx25.c b/core/aprs/fx25.c
 new file mode 100644
-index 0000000..7456623
+index 0000000..d390ab6
 --- /dev/null
 +++ b/core/aprs/fx25.c
-@@ -0,0 +1,487 @@
+@@ -0,0 +1,505 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// FX.25: AX.25 with Reed-Solomon FEC. The frame structure and correlation tags are the
 +// standard FX.25 ones (Direwolf's fx25_init.c and the FX.25 0.01 draft); the GF(256) and
@@ -407,22 +418,22 @@ index 0000000..7456623
 +
 +typedef struct {
 +	uint64_t value;		// 64-bit tag, sent least significant bit first
-+	uint16_t data;		// transmitted data bytes
++	uint16_t info;		// transmitted information bytes (k_data_radio)
 +	uint8_t nroots;		// check bytes
 +} fx25_tag_t;
 +
 +static const fx25_tag_t tags[] = {
-+	{ 0xB74DB7DF8A532F3EULL, 255, 16 },	// RS(255,239)
-+	{ 0x26FF60A600CC8FDEULL, 144, 16 },	// RS(144,128)
-+	{ 0xC7DC0508F3D9B09EULL,  80, 16 },	// RS(80,64)
-+	{ 0x8F056EB4369660EEULL,  48, 16 },	// RS(48,32)
-+	{ 0x6E260B1AC5835FAEULL, 255, 32 },	// RS(255,223)
-+	{ 0xFF94DC634F1CFF4EULL, 160, 32 },	// RS(160,128)
-+	{ 0x1EB7B9CDBC09C00EULL,  96, 32 },	// RS(96,64)
-+	{ 0xDBF869BD2DBB1776ULL,  64, 32 },	// RS(64,32)
-+	{ 0x3ADB0C13DEAE2836ULL, 255, 64 },	// RS(255,191)
-+	{ 0xAB69DB6A543188D6ULL, 192, 64 },	// RS(192,128)
-+	{ 0x4A4ABEC4A724B796ULL, 128, 64 },	// RS(128,64)
++	{ 0xB74DB7DF8A532F3EULL, 239, 16 },	// RS(255,239)
++	{ 0x26FF60A600CC8FDEULL, 128, 16 },	// RS(144,128)
++	{ 0xC7DC0508F3D9B09EULL,  64, 16 },	// RS(80,64)
++	{ 0x8F056EB4369660EEULL,  32, 16 },	// RS(48,32)
++	{ 0x6E260B1AC5835FAEULL, 223, 32 },	// RS(255,223)
++	{ 0xFF94DC634F1CFF4EULL, 128, 32 },	// RS(160,128)
++	{ 0x1EB7B9CDBC09C00EULL,  64, 32 },	// RS(96,64)
++	{ 0xDBF869BD2DBB1776ULL,  32, 32 },	// RS(64,32)
++	{ 0x3ADB0C13DEAE2836ULL, 191, 64 },	// RS(255,191)
++	{ 0xAB69DB6A543188D6ULL, 128, 64 },	// RS(192,128)
++	{ 0x4A4ABEC4A724B796ULL,  64, 64 },	// RS(128,64)
 +};
 +
 +#define N_TAGS	(sizeof tags / sizeof tags[0])
@@ -690,8 +701,8 @@ index 0000000..7456623
 +	const fx25_tag_t *tag = NULL;
 +	unsigned best = 0xffffffffu;
 +	for (size_t i = 0; i < N_TAGS; i++) {
-+		if (tags[i].data >= dlen) {
-+			unsigned total = tags[i].data + tags[i].nroots;
++		if (tags[i].info >= dlen) {
++			unsigned total = tags[i].info + tags[i].nroots;
 +			if (total < best) {
 +				best = total;
 +				tag = &tags[i];
@@ -701,16 +712,16 @@ index 0000000..7456623
 +	if (tag == NULL)
 +		return 0;
 +#ifdef FX25_DEBUG
-+	printf("fx25 encode: frame=%zu stuffed=%zu tag=%016llx data=%u nroots=%u\n",
-+	       len, dlen, (unsigned long long)tag->value, tag->data, tag->nroots);
++	printf("fx25 encode: frame=%zu stuffed=%zu tag=%016llx info=%u nroots=%u\n",
++	       len, dlen, (unsigned long long)tag->value, tag->info, tag->nroots);
 +#endif
 +
-+	size_t nbits = 64u + ((size_t)tag->data + tag->nroots) * 8u;
++	size_t nbits = 64u + ((size_t)tag->info + tag->nroots) * 8u;
 +	if (nbits > max_bits)
 +		return 0;
 +
 +	memset(block, 0, sizeof block);
-+	memcpy(block, data, tag->data);
++	memcpy(block, data, tag->info);
 +	rs_encode(block, FX25_BLOCK - tag->nroots, tag->nroots, check);
 +	memcpy(block + FX25_BLOCK - tag->nroots, check, tag->nroots);
 +
@@ -728,13 +739,26 @@ index 0000000..7456623
 +		for (int b = 0; b < 8; b++)
 +			put_msb(bits, &pos, (v >> b) & 1u);
 +	}
-+	for (int i = 0; i < tag->data; i++) {
++	for (int i = 0; i < tag->info; i++) {
 +		for (int b = 0; b < 8; b++)
 +			put_msb(bits, &pos, (data[i] >> b) & 1u);
 +	}
 +	for (int i = 0; i < tag->nroots; i++) {
 +		for (int b = 0; b < 8; b++)
 +			put_msb(bits, &pos, (check[i] >> b) & 1u);
++	}
++	// FX.25, like AX.25 HDLC, is sent NRZI: a zero changes the level. The 0x55
++	// preamble in front of the correlation tag gives the receiver's NRZI state time
++	// to align, so the tag is decoded from the same bit stream Dire Wolf produces.
++	bool level = false;
++	for (size_t i = 0; i < pos; i++) {
++		bool b = (bits[i >> 3] >> (7u - (i & 7u))) & 1u;
++		if (!b)
++			level = !level;
++		if (level)
++			bits[i >> 3] |= (uint8_t)(0x80u >> (i & 7u));
++		else
++			bits[i >> 3] &= (uint8_t)~(0x80u >> (i & 7u));
 +	}
 +	return pos;
 +}
@@ -807,7 +831,7 @@ index 0000000..7456623
 +#endif
 +	if (derr < 0)
 +		return;
-+	size_t n = unstuff(r->block, tag->data, r->frame);
++	size_t n = unstuff(r->block, tag->info, r->frame);
 +#ifdef FX25_DEBUG
 +	printf("fx25 unstuff=%zu first=%02x\n", n, n ? r->frame[0] : 0);
 +#endif
@@ -832,6 +856,11 @@ index 0000000..7456623
 +
 +void fx25_rec_bit(fx25_rec_t *r, bool bit)
 +{
++	// FX.25 is NRZI, as AX.25 HDLC is. The demodulator hands us the raw tone or
++	// baseband level; decode the level change before the correlation tag.
++	bool d = bit == (r->last != 0);	// no level change is a 1
++	r->last = bit ? 1u : 0u;
++	bit = d;
 +	switch (r->state) {
 +	case 0:
 +		r->accum = (r->accum >> 1) | (bit ? 0x8000000000000000ULL : 0);
@@ -855,7 +884,7 @@ index 0000000..7456623
 +		r->imask <<= 1;
 +		if (r->imask == 0) {
 +			r->imask = 1;
-+			if (++r->dlen >= tags[r->ctag].data)
++			if (++r->dlen >= tags[r->ctag].info)
 +				r->state = 2;
 +		}
 +		break;
@@ -879,10 +908,10 @@ index 0000000..7456623
 +}
 diff --git a/core/aprs/fx25.h b/core/aprs/fx25.h
 new file mode 100644
-index 0000000..856d27d
+index 0000000..0945805
 --- /dev/null
 +++ b/core/aprs/fx25.h
-@@ -0,0 +1,38 @@
+@@ -0,0 +1,39 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// FX.25 forward error correction: an AX.25 frame inside a 64-bit correlation tag and a
 +// Reed-Solomon block. The host still sends ordinary KISS AX.25 frames; the radio wraps and
@@ -911,6 +940,7 @@ index 0000000..856d27d
 +	uint8_t imask;
 +	uint8_t ctag;
 +	uint8_t state;
++	uint8_t last;		// NRZI level of the previous bit
 +	uint8_t block[FX25_BLOCK];
 +	uint8_t frame[FX25_MAX_DATA];
 +	fx25_frame_fn fn;
@@ -2150,11 +2180,35 @@ index 84a5252..53d75f8 100644
  			aprs_rf_end(sm, APRS_RF_NO_AFSK, now_ms);
  			return;
  		}
+diff --git a/core/settings/settings.c b/core/settings/settings.c
+index fd7ba7f..1dde9d3 100644
+--- a/core/settings/settings.c
++++ b/core/settings/settings.c
+@@ -29,7 +29,7 @@ _Static_assert(SETTINGS_PAGES <= SETTINGS_PAGES_MAX, "settings_t outgrew its pag
+ _Static_assert(sizeof(settings_t) % 4 == 0, "settings_t has tail padding");
+ _Static_assert(offsetof(settings_t, dual_b) == SETTINGS_PAGE_BYTES, "page 1 starts at its first field");
+ _Static_assert(offsetof(settings_t, ref_trim_ppb) % 2 == 0, "ref_trim_ppb is aligned");
+-_Static_assert(sizeof(settings_t) == 468, "settings_t changed size: update docs/spec/settings-store.md 3 and this");
++_Static_assert(sizeof(settings_t) == 472, "settings_t changed size: update docs/spec/settings-store.md 3 and this");
+ 
+ static settings_t live;			// under the quick lock
+ static settings_t saved;		// what the newest record holds (or the defaults)
 diff --git a/core/settings/settings.h b/core/settings/settings.h
-index 7043043..db72e53 100644
+index 7043043..bf3e33e 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
-@@ -444,6 +444,13 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -277,6 +277,10 @@ typedef struct {
+ 	uint8_t dstar_tx_eq;	// DSTAR_TX_EQ_*; was zero-filled reserved_fm_mdc (Normal)
+ 	uint8_t vfo_dmr_type[2];	// VFO_DMR_TYPE_*; older saves default to the legacy key type
+ 	int8_t digital_bass_db, digital_treble_db; // previously zero-filled padding
++	// KISS TNC modulation, separate from the baud rate in net_flags' KISS_SPEED. 0 = AFSK,
++	// 1 = QPSK-A (V.26A), 2 = QPSK-B (V.26B), 3 = 8PSK (V.27), 4 = GFSK (reserved).
++	uint8_t kiss_mod;
++	uint8_t reserved_kiss[3];
+ } settings_t;
+ 
+ // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
+@@ -444,6 +448,13 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
  #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
  #define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
@@ -2168,7 +2222,7 @@ index 7043043..db72e53 100644
  
  // The transparent KISS TNC (Tools > KISS on USB): one port, 1200 baud Bell 202 AFSK on the current FM channel. The
  // host owns AX.25; the radio only frames and modulates. Kept in net_flags so settings_t stays 460 bytes.
-@@ -453,6 +460,34 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
+@@ -453,6 +464,61 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
  	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
  				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
  }
@@ -2200,14 +2254,49 @@ index 7043043..db72e53 100644
 +static inline bool settings_kiss_il2p(const settings_t *s) { return settings_kiss_fec(s) >= 2; }
 +static inline bool settings_kiss_il2p_crc(const settings_t *s) { return settings_kiss_fec(s) == 3; }
 +static inline void settings_set_kiss_il2p(settings_t *s, bool on) { settings_set_kiss_fec(s, on ? 2 : 0); }
++
++// KISS modulation, independent of the 1200/2400/4800 speed. The stored value is the
++// resolved one; a value that does not fit the speed falls back to that speed's default,
++// which also gives old records (kiss_mod 0) their old AFSK/QPSK-B/8PSK behaviour.
++enum { SETTINGS_KISS_MOD_AFSK, SETTINGS_KISS_MOD_QPSK_A, SETTINGS_KISS_MOD_QPSK_B,
++       SETTINGS_KISS_MOD_8PSK, SETTINGS_KISS_MOD_GFSK, SETTINGS_KISS_MOD_COUNT };
++static inline uint8_t settings_kiss_mod(const settings_t *s)
++{
++	uint8_t speed = settings_kiss_speed(s);
++	uint8_t mod = s->kiss_mod;
++	if (speed == 0)
++		return SETTINGS_KISS_MOD_AFSK;
++	if (speed == 1)
++		return mod == SETTINGS_KISS_MOD_QPSK_A ? SETTINGS_KISS_MOD_QPSK_A : SETTINGS_KISS_MOD_QPSK_B;
++	if (speed == 2)
++		return mod == SETTINGS_KISS_MOD_GFSK ? SETTINGS_KISS_MOD_GFSK : SETTINGS_KISS_MOD_8PSK;
++	return SETTINGS_KISS_MOD_AFSK;
++}
++static inline uint8_t settings_kiss_mod_default(uint8_t speed)
++{
++	return speed == 0 ? SETTINGS_KISS_MOD_AFSK :
++	       speed == 1 ? SETTINGS_KISS_MOD_QPSK_B : SETTINGS_KISS_MOD_8PSK;
++}
++static inline void settings_set_kiss_mod(settings_t *s, uint8_t mod)
++{
++	s->kiss_mod = mod < SETTINGS_KISS_MOD_COUNT ? mod : SETTINGS_KISS_MOD_AFSK;
++}
  // settings_t.rs_flags
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index b70dd2a..29f7287 100644
+index b70dd2a..9d00834 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -7912,32 +7912,81 @@ static bool mixed_rx_start(void)
+@@ -31,6 +31,7 @@
+ #endif
+ #include "dmr/dmrDataService.h"
+ #include "config.h"
++#include "settings/settings.h"
+ #include "hal_time.h"
+ #include "radio/tones.h"
+ #include "radio/mic_gain.h"
+@@ -7912,32 +7913,126 @@ static bool mixed_rx_start(void)
  
  // ======================= KISS TNC =======================
  
@@ -2219,18 +2308,45 @@ index b70dd2a..29f7287 100644
 +static const char *kiss_speed_text(int32_t v)
 +{
 +	switch (v) {
-+	case 1: return TR(KISS_SPEED_2400_QPSK, "2400 QPSK");
-+	case 2: return TR(KISS_SPEED_4800_8PSK, "4800 8PSK");
-+	case 3: return "2400 QPSK-A";
-+	default: return TR(KISS_SPEED_1200_AFSK, "1200 AFSK");
++	case 1: return "2400";
++	case 2: return "4800";
++	default: return "1200";
 +	}
 +}
  
 -static void kiss_item(uint16_t i, ui_item_t *it)
-+static const char *kiss_fec_text(int32_t v)
++static const char *kiss_mod_text(int32_t v)
  {
 -	if (i != 0) {
 -		return;
++	switch (v) {
++	case SETTINGS_KISS_MOD_QPSK_A: return "QPSK-A";
++	case SETTINGS_KISS_MOD_QPSK_B: return "QPSK-B";
++	case SETTINGS_KISS_MOD_8PSK: return "8PSK";
++	case SETTINGS_KISS_MOD_GFSK: return "GFSK";
++	default: return "AFSK";
++	}
++}
++
++// The modulations a speed can carry: 1200 AFSK; 2400 either V.26 variant; 4800 8PSK.
++static uint8_t kiss_mod_options(uint8_t speed, uint8_t *out)
++{
++	switch (speed) {
++	case 0:
++		out[0] = SETTINGS_KISS_MOD_AFSK;
++		return 1;
++	case 1:
++		out[0] = SETTINGS_KISS_MOD_QPSK_B;
++		out[1] = SETTINGS_KISS_MOD_QPSK_A;
++		return 2;
++	default:
++		out[0] = SETTINGS_KISS_MOD_8PSK;
++		return 1;
++	}
++}
++
++static const char *kiss_fec_text(int32_t v)
++{
 +	switch (v) {
 +	case 1: return "FX.25";
 +	case 2: return "IL2P";
@@ -2241,7 +2357,7 @@ index b70dd2a..29f7287 100644
 -	str_copy(it->label, sizeof it->label, TR(APRS_LABEL_KISS_ON_USB, "KISS on USB"));
 +}
 +
-+static uint16_t kiss_count(void) { return 3; }
++static uint16_t kiss_count(void) { return 4; }
 +
 +static void kiss_item(uint16_t i, ui_item_t *it)
 +{
@@ -2261,6 +2377,11 @@ index b70dd2a..29f7287 100644
 +		sb_str(&b, kiss_speed_text(ui_svc_setting_get(UI_SET_KISS_SPEED)));
 +		break;
 +	case 2:
++		str_copy(it->label, sizeof it->label, "Modulation");
++		sb_init(&b, it->value, sizeof it->value);
++		sb_str(&b, kiss_mod_text(ui_svc_setting_get(UI_SET_KISS_MOD)));
++		break;
++	case 3:
 +		str_copy(it->label, sizeof it->label, TR(KISS_LABEL_FEC, "FEC"));
 +		sb_init(&b, it->value, sizeof it->value);
 +		sb_str(&b, kiss_fec_text(ui_svc_setting_get(UI_SET_KISS_FEC)));
@@ -2295,10 +2416,23 @@ index b70dd2a..29f7287 100644
 +	case 0:
 +		kiss_store(UI_SET_KISS_TNC, !ui_svc_setting_get(UI_SET_KISS_TNC));
 +		break;
-+	case 1:
-+		kiss_store(UI_SET_KISS_SPEED, (ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) % 3);
++	case 1: {
++		// Changing the speed also stores that speed's default modulation.
++		uint8_t speed = (uint8_t)((ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) % 3);
++		kiss_store(UI_SET_KISS_SPEED, speed);
 +		break;
-+	case 2:
++	}
++	case 2: {
++		uint8_t speed = (uint8_t)ui_svc_setting_get(UI_SET_KISS_SPEED);
++		uint8_t opts[3], n = kiss_mod_options(speed, opts);
++		uint8_t cur = (uint8_t)ui_svc_setting_get(UI_SET_KISS_MOD);
++		uint8_t k = 0;
++		while (k < n && opts[k] != cur)
++			k++;
++		kiss_store(UI_SET_KISS_MOD, opts[(k + 1u) % n]);
++		break;
++	}
++	case 3:
 +		kiss_store(UI_SET_KISS_FEC, (ui_svc_setting_get(UI_SET_KISS_FEC) + 1) % 4);
 +		break;
 +	default:
@@ -2306,11 +2440,13 @@ index b70dd2a..29f7287 100644
  	}
  }
  
-@@ -7951,7 +8000,11 @@ static const char *kiss_body(void)
+@@ -7951,7 +8046,13 @@ static const char *kiss_body(void)
  	sb_init(&b, t, sizeof t);
  	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  	sb_chr(&b, ' ');
 +	sb_str(&b, kiss_speed_text(ui_svc_setting_get(UI_SET_KISS_SPEED)));
++	sb_chr(&b, ' ');
++	sb_str(&b, kiss_mod_text(ui_svc_setting_get(UI_SET_KISS_MOD)));
 +	sb_chr(&b, '\n');
  	sb_freq(&b, ui_view()->ch.rx_hz);
 +	sb_chr(&b, ' ');
@@ -2319,41 +2455,51 @@ index b70dd2a..29f7287 100644
  	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
  	sb_chr(&b, ' ');
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index 5af5d2f..c2052d6 100644
+index 5af5d2f..a343030 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
 @@ -515,6 +515,7 @@ typedef enum {
  	UI_SET_POS_YSF_CALLS,
  	// Tools > KISS on USB: the transparent AFSK/PSK TNC on the host port (settings_t.net_flags)
  	UI_SET_KISS_TNC,
-+	UI_SET_KISS_SPEED, UI_SET_KISS_FEC,
++	UI_SET_KISS_SPEED, UI_SET_KISS_MOD, UI_SET_KISS_FEC,
  	UI_SET_COUNT
  } ui_setting_t;
  
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index 6c3fc10..addb057 100644
+index 6c3fc10..d4e78da 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -336,6 +336,12 @@ int32_t ui_svc_setting_get(uint8_t id)
+@@ -336,6 +336,15 @@ int32_t ui_svc_setting_get(uint8_t id)
  	case UI_SET_KISS_TNC:
  		settings_read(&st);
  		return settings_kiss_tnc(&st);
 +	case UI_SET_KISS_SPEED:
 +		settings_read(&st);
 +		return settings_kiss_speed(&st);
++	case UI_SET_KISS_MOD:
++		settings_read(&st);
++		return settings_kiss_mod(&st);
 +	case UI_SET_KISS_FEC:
 +		settings_read(&st);
 +		return settings_kiss_fec(&st);
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -619,6 +625,18 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -619,6 +628,25 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  		settings_end(hal_millis());
  		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
  		return true;
 +	case UI_SET_KISS_SPEED:
 +		st = settings_begin();
 +		settings_set_kiss_speed(st, value);
++		settings_set_kiss_mod(st, settings_kiss_mod_default((uint8_t)value));
++		settings_end(hal_millis());
++		radio_req_reload();
++		return true;
++	case UI_SET_KISS_MOD:
++		st = settings_begin();
++		settings_set_kiss_mod(st, (uint8_t)value);
 +		settings_end(hal_millis());
 +		radio_req_reload();
 +		return true;
@@ -2366,6 +2512,19 @@ index 6c3fc10..addb057 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
+diff --git a/docs/spec/settings-store.md b/docs/spec/settings-store.md
+index 9d1e7b8..e1fee60 100644
+--- a/docs/spec/settings-store.md
++++ b/docs/spec/settings-store.md
+@@ -76,7 +76,7 @@ so with two pages a sector is erased once every 64 saves.
+ ### 2.1 Pages
+ 
+ `settings_t` is longer than one slot's payload, so it is stored as pages: page k holds bytes `236 * k` on.
+-`SETTINGS_PAGES` is the number its size needs (2 now, 468 bytes); the page field allows 16 (3776 bytes). Each page is
++`SETTINGS_PAGES` is the number its size needs (2 now, 472 bytes); the page field allows 16 (3776 bytes). Each page is
+ a record with its own length, so `settings_t` grows by appending fields, and a short page fills the fields it has.
+ 
+ | Rule | Why |
 diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
 index 140ac04..2a9e56d 100644
 --- a/hal/hal_afsk.h
