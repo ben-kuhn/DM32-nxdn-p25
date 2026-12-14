@@ -1,8 +1,8 @@
 diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
-index 1805681..16d888f 100644
+index 1805681..56f99a2 100644
 --- a/boards/dm32/freertos_board.h
 +++ b/boards/dm32/freertos_board.h
-@@ -12,7 +12,11 @@
+@@ -12,7 +12,12 @@
  // 1 KB from 34, the talk permit before keying 0.5 KB from 33). The debug link's tasks view reports the least free since
  // start (tasks.heap_min_free)
  #if CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
@@ -10,6 +10,7 @@ index 1805681..16d888f 100644
 +// The KISS TNC settings reach the codeplug read path from the KISS menu; the checker wants 2352 bytes for ui_task.
 +// The PSK receive branch runs in the radio task, so give it the same 832 words the reduced presets use.
 +#define configTOTAL_HEAP_SIZE	(32 * 1024 + 512 + 512 + 256)
++#define START_TASK_STACK	800
 +#define RADIO_TASK_STACK	832
 +#define UI_TASK_STACK_WORDS	608
  #else
@@ -2562,7 +2563,7 @@ index 0000000..58585ac
 +
 +#endif
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
-index 84a5252..4c2e6ad 100644
+index 367b071..b4d570f 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
 @@ -12,6 +12,7 @@
@@ -2573,7 +2574,7 @@ index 84a5252..4c2e6ad 100644
  #include "hal_dtmf.h"
  #include "codeplug/codeplug_modes.h"	// channel kinds (docs/spec/channel-modes.md): parked channels, in every build
  #include "codeplug/codeplug_tag.h"	// CODEPLUG_SYSTEM_NONE
-@@ -6666,8 +6667,25 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -7061,8 +7062,25 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		if (now_ms - sm->aprs_ms < APRS_KEYUP_MS) {
  			return;
  		}
@@ -2601,35 +2602,21 @@ index 84a5252..4c2e6ad 100644
  			aprs_rf_end(sm, APRS_RF_NO_AFSK, now_ms);
  			return;
  		}
-diff --git a/core/settings/settings.c b/core/settings/settings.c
-index fd7ba7f..1dde9d3 100644
---- a/core/settings/settings.c
-+++ b/core/settings/settings.c
-@@ -29,7 +29,7 @@ _Static_assert(SETTINGS_PAGES <= SETTINGS_PAGES_MAX, "settings_t outgrew its pag
- _Static_assert(sizeof(settings_t) % 4 == 0, "settings_t has tail padding");
- _Static_assert(offsetof(settings_t, dual_b) == SETTINGS_PAGE_BYTES, "page 1 starts at its first field");
- _Static_assert(offsetof(settings_t, ref_trim_ppb) % 2 == 0, "ref_trim_ppb is aligned");
--_Static_assert(sizeof(settings_t) == 468, "settings_t changed size: update docs/spec/settings-store.md 3 and this");
-+_Static_assert(sizeof(settings_t) == 472, "settings_t changed size: update docs/spec/settings-store.md 3 and this");
- 
- static settings_t live;			// under the quick lock
- static settings_t saved;		// what the newest record holds (or the defaults)
 diff --git a/core/settings/settings.h b/core/settings/settings.h
-index 7043043..bf3e33e 100644
+index 51dd7fd..bb36693 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
-@@ -277,6 +277,10 @@ typedef struct {
- 	uint8_t dstar_tx_eq;	// DSTAR_TX_EQ_*; was zero-filled reserved_fm_mdc (Normal)
- 	uint8_t vfo_dmr_type[2];	// VFO_DMR_TYPE_*; older saves default to the legacy key type
+@@ -279,7 +279,8 @@ typedef struct {
  	int8_t digital_bass_db, digital_treble_db; // previously zero-filled padding
-+	// KISS TNC modulation, separate from the baud rate in net_flags' KISS_SPEED. 0 = AFSK,
-+	// 1 = QPSK-A (V.26A), 2 = QPSK-B (V.26B), 3 = 8PSK (V.27), 4 = GFSK (reserved).
-+	uint8_t kiss_mod;
-+	uint8_t reserved_kiss[3];
+ 	uint8_t rs_airband_step;	// radio_settings_t.airband_step + 1, 0 = the default (25 kHz); appended
+ 	uint8_t rs_scan_start;	// 0 low, 1 current, 2 last, formerly zero padding
+-	uint8_t reserved_airband[2];	// keeps the record free of padding (settings-store.md 3)
++	uint8_t kiss_mod;		// KISS modulation: SETTINGS_KISS_MOD_* (was reserved_airband[0]; 0 = AFSK/default)
++	uint8_t reserved_airband;	// keeps the record free of padding (settings-store.md 3)
  } settings_t;
  
  // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
-@@ -444,6 +448,13 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -459,6 +460,13 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
  #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
  #define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
@@ -2643,7 +2630,7 @@ index 7043043..bf3e33e 100644
  
  // The transparent KISS TNC (Tools > KISS on USB): one port, 1200 baud Bell 202 AFSK on the current FM channel. The
  // host owns AX.25; the radio only frames and modulates. Kept in net_flags so settings_t stays 460 bytes.
-@@ -453,6 +464,61 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
+@@ -468,6 +476,61 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
  	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
  				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
  }
@@ -2706,7 +2693,7 @@ index 7043043..bf3e33e 100644
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index b70dd2a..c0d0bef 100644
+index 76fb034..837affc 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
 @@ -31,6 +31,7 @@
@@ -2714,10 +2701,10 @@ index b70dd2a..c0d0bef 100644
  #include "dmr/dmrDataService.h"
  #include "config.h"
 +#include "settings/settings.h"
- #include "hal_time.h"
- #include "radio/tones.h"
- #include "radio/mic_gain.h"
-@@ -7912,32 +7913,127 @@ static bool mixed_rx_start(void)
+ #if CONFIG_DSTAR
+ #include "dstar/dstar_codeplug.h"
+ #endif
+@@ -7958,32 +7959,127 @@ static bool mixed_rx_start(void)
  
  // ======================= KISS TNC =======================
  
@@ -2862,7 +2849,7 @@ index b70dd2a..c0d0bef 100644
  	}
  }
  
-@@ -7951,7 +8047,13 @@ static const char *kiss_body(void)
+@@ -7997,7 +8093,13 @@ static const char *kiss_body(void)
  	sb_init(&b, t, sizeof t);
  	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  	sb_chr(&b, ' ');
@@ -2877,22 +2864,22 @@ index b70dd2a..c0d0bef 100644
  	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
  	sb_chr(&b, ' ');
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index 5af5d2f..a343030 100644
+index a0a6f0d..90b0c39 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
-@@ -515,6 +515,7 @@ typedef enum {
- 	UI_SET_POS_YSF_CALLS,
- 	// Tools > KISS on USB: the transparent AFSK/PSK TNC on the host port (settings_t.net_flags)
+@@ -524,6 +524,7 @@ typedef enum {
+ 	UI_SET_ALIAS_FORMAT,
+ 	// Tools > KISS on USB: the transparent KISS TNC on the host port (settings_t.net_flags)
  	UI_SET_KISS_TNC,
 +	UI_SET_KISS_SPEED, UI_SET_KISS_MOD, UI_SET_KISS_FEC,
  	UI_SET_COUNT
  } ui_setting_t;
  
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index 6c3fc10..d4e78da 100644
+index a99f43a..1bfec6d 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -336,6 +336,15 @@ int32_t ui_svc_setting_get(uint8_t id)
+@@ -341,6 +341,15 @@ int32_t ui_svc_setting_get(uint8_t id)
  	case UI_SET_KISS_TNC:
  		settings_read(&st);
  		return settings_kiss_tnc(&st);
@@ -2908,7 +2895,7 @@ index 6c3fc10..d4e78da 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -619,6 +628,25 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -640,6 +649,25 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  		settings_end(hal_millis());
  		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
  		return true;
@@ -2934,19 +2921,6 @@ index 6c3fc10..d4e78da 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
-diff --git a/docs/spec/settings-store.md b/docs/spec/settings-store.md
-index 9d1e7b8..e1fee60 100644
---- a/docs/spec/settings-store.md
-+++ b/docs/spec/settings-store.md
-@@ -76,7 +76,7 @@ so with two pages a sector is erased once every 64 saves.
- ### 2.1 Pages
- 
- `settings_t` is longer than one slot's payload, so it is stored as pages: page k holds bytes `236 * k` on.
--`SETTINGS_PAGES` is the number its size needs (2 now, 468 bytes); the page field allows 16 (3776 bytes). Each page is
-+`SETTINGS_PAGES` is the number its size needs (2 now, 472 bytes); the page field allows 16 (3776 bytes). Each page is
- a record with its own length, so `settings_t` grows by appending fields, and a short page fills the fields it has.
- 
- | Rule | Why |
 diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
 index 140ac04..b9b10fb 100644
 --- a/hal/hal_afsk.h
@@ -2967,7 +2941,7 @@ index 140ac04..b9b10fb 100644
  	bool (*tx_busy)(void);
  	// Stop (early or after the end) and give the transmitter its microphone back; the core unkeys after this
 diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
-index dc9a1a0..7d6a994 100644
+index 81016b9..5fb7b0f 100644
 --- a/platform/hrc7000/hrc_afsk.c
 +++ b/platform/hrc7000/hrc_afsk.c
 @@ -21,6 +21,8 @@
@@ -3110,7 +3084,7 @@ index dc9a1a0..7d6a994 100644
  static bool tx_busy(void)
  {
  	return busy;
-@@ -189,6 +257,9 @@ static void rx_stop(void)
+@@ -188,6 +256,9 @@ static void rx_stop(void)
  const hal_afsk_t hrc_afsk = {
  #if CONFIG_APRS_AFSK
  	.tx_start = tx_start,
@@ -3121,7 +3095,7 @@ index dc9a1a0..7d6a994 100644
  	.tx_stop = tx_stop,
  #endif
 diff --git a/tests/host/Makefile b/tests/host/Makefile
-index 1f6e390..90ecdd5 100644
+index 6ba50a7..acdeaf8 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
 @@ -280,15 +280,27 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h

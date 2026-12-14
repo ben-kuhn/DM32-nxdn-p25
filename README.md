@@ -264,6 +264,11 @@ AX.25, as Dire Wolf does. IL2P is the better choice for large frames.
 The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
 through KISS. The defaults are fine for a first test.
 
+The 1200 AFSK AX.25 mode is Bell 202 and talks to both reference TNCs,
+Dire Wolf and NinoTNC, as well as classic hardware TNCs. The main image has
+no IL2P or FX.25; the feature branch adds those and the faster PSK modes,
+with the interoperability caveats documented there.
+
 ### Host program examples
 
 **QtTermTCP** (Windows, Linux, macOS) is the simplest way to try a connection:
