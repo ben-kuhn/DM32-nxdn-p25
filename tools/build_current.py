@@ -465,12 +465,6 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'talkaround-key-vfo-home.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'battery-poll.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'p25-trunk-display.patch', cwd=tree)
-	# The transparent 1200 baud KISS TNC (Tools > KISS on USB): raw AX.25 on the current FM channel, KISS
-	# TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path. Includes the 17-byte
-	# S-frame fix, the direct RX restore after a KISS transmission, and the DMR task stack the KISS UI needs.
-	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-transparent-tnc.patch', cwd=tree)
-	# AX.25 v2.2: a modulo-128 I-frame with the full 256-byte information field is 329 bytes.
-	run('git', 'apply', '--binary', PATCH_DIR / 'kiss-ax25-v22.patch', cwd=tree)
 
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
@@ -649,6 +643,13 @@ def main():
 	if 'units' in extra:
 		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'units-setting.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'factory-centered-scroll-ci.patch', cwd=tree)
+	# The transparent 1200 baud KISS TNC (Tools > KISS on USB): raw AX.25 on the current FM channel, KISS
+	# TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path. Applied after every
+	# upstream patch so the KISS screens and strings are part of the synced UI catalogs and packed assets.
+	if not os.environ.get('NO_KISS'):
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-transparent-tnc.patch', cwd=tree)
+		# AX.25 v2.2: a modulo-128 I-frame with the full 256-byte information field is 329 bytes.
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-ax25-v22.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Pack the final generated UI assets, without dropping languages or visual styles.
 	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
