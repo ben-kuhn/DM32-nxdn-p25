@@ -251,9 +251,10 @@ decodes Dire Wolf's 8 kHz AX.25, FX.25 and IL2P GFSK files, and Dire Wolf's
 44.1 kHz `atest` decodes our GFSK output. The offline checks are
 `tests/host/gfskTest` (AX.25, FX.25, IL2P and IL2P+CRC loopback at 8 kHz) and
 `tests/host/gfskTest --decode ax25|il2p|fx25 recording.wav` for a 16-bit
-8 kHz capture. **On-air validation on the DM-32UV is still pending**; the
-normal FM voice band-pass is left unchanged for now, and may need widening if
-the real audio loses too much of the eye.
+8 kHz capture. While receiving GFSK the radio turns off the FM voice band-pass
+(`FM_BANDWIDTH` bit 6) so the discriminator audio stays flat, and restores the
+channel's filter on leaving KISS or selecting another modulation. **On-air
+validation on the DM-32UV is still pending.**
 
 **9600 G3RUH** is a hardware limit: the tap cannot pass its 4.8 kHz baseband.
 

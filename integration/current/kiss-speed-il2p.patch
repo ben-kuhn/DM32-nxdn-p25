@@ -186,7 +186,7 @@ index 615da74..bac46c7 100644
  	uint8_t persist;
  	uint16_t slot_ms;
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 649c6fa..60da60d 100644
+index 649c6fa..e9616ac 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -908,6 +908,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
@@ -234,7 +234,16 @@ index 649c6fa..60da60d 100644
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
  			if (!aprs_s.rx_packet_seen || now_ms - aprs_s.rx_packet_last_ms >= RX_PACKET_GAP_MS) {
  				aprs_s.rx_packet_ms = now_ms;
-@@ -1041,10 +1067,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1022,6 +1048,8 @@ void aprs_rx_stop(void)
+ 	if (!aprs_s.rx_running)
+ 		return;
+ 	if (rx_by_board()) {
++		if (board.afsk->rx_wide != NULL)
++			board.afsk->rx_wide(false);
+ 		if (board.afsk->rx_stop != NULL)
+ 			board.afsk->rx_stop();
+ 	} else {
+@@ -1041,10 +1069,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  	bool own = rx_by_board();
  	bool sonde = !aprs_s.cfg.kiss && r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
@@ -258,7 +267,7 @@ index 649c6fa..60da60d 100644
  	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
  	if (!want) {
-@@ -1061,7 +1099,34 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1061,7 +1101,34 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  			aprs_s.scope_count = 0;
  			UNLOCK();
  		}
@@ -294,7 +303,18 @@ index 649c6fa..60da60d 100644
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1177,6 +1242,68 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1077,6 +1144,10 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+ 		UNLOCK();
+ 	}
+ 	if (aprs_s.rx_running) {
++		// Keep the flat discriminator while listening in GFSK; a channel retune rewrites FM_BANDWIDTH, so this
++		// reasserts the widened filter. Other modes restore the channel's own band-pass.
++		if (own && h->rx_wide != NULL)
++			h->rx_wide(gfsk);
+ 		uint16_t n = (uint16_t)(sizeof(aprs_s.rxbuf) / sizeof(aprs_s.rxbuf[0]));
+ 		uint16_t k;
+ 		while ((k = own ? h->rx_read(aprs_s.rxbuf, n) : (uint16_t)audio_mux_aprs_read(aprs_s.rxbuf, n)) != 0) {
+@@ -1177,6 +1248,68 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		UNLOCK();
  		return false;
  	}
@@ -363,7 +383,7 @@ index 649c6fa..60da60d 100644
  	uint8_t txdelay = aprs_s.cfg.kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
  	uint16_t tail = aprs_s.cfg.kiss ?
  		hdlc_flags_for_ms((uint16_t)(aprs_s.tnc_txtail * 10u), AFSK_BAUD, 1u) : TAIL_FLAGS;
-@@ -1216,6 +1343,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1216,6 +1349,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		return false;
  	}
  	hdlc_enc_flags(&e, (uint16_t)(tail - 1u));	// room checked above
@@ -372,7 +392,7 @@ index 649c6fa..60da60d 100644
  	aprs_s.taken = n;
  	job->hz = aprs_cfg_freq(&aprs_s.cfg);
  	job->narrow = aprs_s.cfg.narrow;
-@@ -1224,6 +1353,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1224,6 +1359,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  	job->tones = aprs_s.tones;
  	job->nbits = (uint16_t)e.nbits;
  	job->kiss = aprs_s.cfg.kiss;
@@ -2922,7 +2942,7 @@ index a99f43a..1bfec6d 100644
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
 diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
-index 140ac04..b9b10fb 100644
+index 140ac04..0a3b909 100644
 --- a/hal/hal_afsk.h
 +++ b/hal/hal_afsk.h
 @@ -26,6 +26,14 @@ typedef struct {
@@ -2940,8 +2960,18 @@ index 140ac04..b9b10fb 100644
  	// Still sending
  	bool (*tx_busy)(void);
  	// Stop (early or after the end) and give the transmitter its microphone back; the core unkeys after this
+@@ -34,6 +42,9 @@ typedef struct {
+ 	// Optional receive path (NULL / 0 when there is none)
+ 	uint32_t rx_rate_hz;
+ 	bool (*rx_start)(void);
++	// Optional: widen the FM receive audio filter (clear the voice band-pass) while listening for a mode that
++	// needs the flat discriminator, such as 4800 GFSK. True while receiving; false restores the channel's filter.
++	bool (*rx_wide)(bool on);
+ 	// Up to max samples received since the last call; 0 when none
+ 	uint16_t (*rx_read)(int16_t *buf, uint16_t max);
+ 	void (*rx_stop)(void);
 diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
-index 81016b9..5fb7b0f 100644
+index 81016b9..da5aba0 100644
 --- a/platform/hrc7000/hrc_afsk.c
 +++ b/platform/hrc7000/hrc_afsk.c
 @@ -21,6 +21,8 @@
@@ -3084,7 +3114,42 @@ index 81016b9..5fb7b0f 100644
  static bool tx_busy(void)
  {
  	return busy;
-@@ -188,6 +256,9 @@ static void rx_stop(void)
+@@ -156,6 +224,34 @@ static void tx_stop(void)
+ #if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
+ static bool receiving;
+ 
++// FM_BANDWIDTH b6 is the voice band-pass. GFSK at 4800 baud wants the flat discriminator, as the air copy
++// uses (drivers/modem/hrc7000/hrc7000_air.c BW_COPY). Toggle only b6 so the channel's bandwidth bits stay
++// as the radio set them, even if a retune rewrites the register while we listen.
++static bool rx_bw_wide;
++
++static bool rx_wide(bool on)
++{
++	if (modem == NULL) {
++		return false;
++	}
++	uint32_t cur = hrc7000_rd(modem, C7_FM_BANDWIDTH);
++	if (on) {
++		if ((cur & 0x40u) != 0) {
++			hrc7000_wr(modem, C7_FM_BANDWIDTH, cur & ~0x40u);
++			rx_bw_wide = true;
++		} else {
++			// A retune brought us a channel whose band-pass is already off; nothing to restore later.
++			rx_bw_wide = false;
++		}
++	} else if (rx_bw_wide) {
++		if ((cur & 0x40u) == 0) {
++			hrc7000_wr(modem, C7_FM_BANDWIDTH, cur | 0x40u);
++		}
++		rx_bw_wide = false;
++	}
++	return true;
++}
++
+ static bool rx_start(void)
+ {
+ 	if (modem == NULL || hooks == NULL || receiving) {
+@@ -188,12 +284,16 @@ static void rx_stop(void)
  const hal_afsk_t hrc_afsk = {
  #if CONFIG_APRS_AFSK
  	.tx_start = tx_start,
@@ -3094,6 +3159,13 @@ index 81016b9..5fb7b0f 100644
  	.tx_busy = tx_busy,
  	.tx_stop = tx_stop,
  #endif
+ #if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
+ 	.rx_rate_hz = HRC7000_FM_RX_RATE,
+ 	.rx_start = rx_start,
++	.rx_wide = rx_wide,
+ 	.rx_read = hrc_fm_rx_read,
+ 	.rx_stop = rx_stop,
+ 	.rx_discontinuity = hrc_fm_rx_discontinuity,
 diff --git a/tests/host/Makefile b/tests/host/Makefile
 index 6ba50a7..acdeaf8 100644
 --- a/tests/host/Makefile
