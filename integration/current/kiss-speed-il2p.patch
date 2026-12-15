@@ -1,3 +1,15 @@
+diff --git a/boards/dm32/board.c b/boards/dm32/board.c
+index b79365e..f9e3d23 100644
+--- a/boards/dm32/board.c
++++ b/boards/dm32/board.c
+@@ -140,6 +140,7 @@ const board_t board = {
+ 	.vocoder = &hrc_vocoder,
+ #if CONFIG_DMR_REPLAY
+ 	.dmr_replay = dmr_replay,
++	.dmr_replay_bytes = AMBE_REPLAY_BYTES,
+ #endif
+ #if CONFIG_AIR
+ 	.air = &hrc_air,		// the physical layer and the receive copy (modem-hrc7000.md 10)
 diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
 index 1805681..56f99a2 100644
 --- a/boards/dm32/freertos_board.h
@@ -186,10 +198,159 @@ index 615da74..bac46c7 100644
  	uint8_t persist;
  	uint16_t slot_ms;
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 649c6fa..e9616ac 100644
+index 649c6fa..70695b8 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
-@@ -908,6 +908,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
+@@ -14,11 +14,20 @@
+ #include "mdc/mdc1200.h"
+ #endif
+ #include "board.h"
++#if CONFIG_DMR_REPLAY
++#include "dmr/ambe/ambeVoice.h"
++#endif
+ #if CONFIG_APRS_RX
+ #include "usbaudio/audio_mux.h"
+ #endif
+ #include "settings/settings.h"
+ 
++#if !CONFIG_DMR_REPLAY
++static uint8_t kiss_fallback[4096];
++#endif
++static bool kiss_owned;
++static bool kiss_lent_replay;
++
+ #define TAIL_FLAGS	3
+ #define MIN_FLAGS	8
+ #define RF_TRIES	3		// a frame given up after this many failed transmissions
+@@ -291,7 +300,8 @@ static uint8_t rf_block(void)
+ }
+ 
+ 
+-// One 8-slot pool shared by RX and TX (the link is half duplex).
++// The fixed 8-slot pool for the radio's own APRS frames (and host lines while KISS is off). While KISS is on,
++// host traffic uses the variable kissq arena instead.
+ static uint8_t pool_alloc(void)
+ {
+ 	for (uint8_t i = 0; i < FRAME_POOL; i++) {
+@@ -376,6 +386,14 @@ static bool queue_frame(uint8_t kind, const char *path, const char *info, size_t
+ // Raw frame (digipeated, from the host) into the TX queue (lock held)
+ static bool queue_raw(uint8_t kind, const uint8_t *frame, size_t n)
+ {
++	if (kind == K_HOST && aprs_s.cfg.kiss) {
++		if (!aprs_s.kiss_workspace || n == 0 || n > AX25_TNC_FRAME_MAX ||
++		    !kissq_tx_push(&aprs_s.kissq, frame, (uint16_t)n)) {
++			return false;
++		}
++		aprs_changed();
++		return true;
++	}
+ 	if (n > AX25_FRAME_MAX) {
+ 		return false;
+ 	}
+@@ -418,6 +436,15 @@ static void host_emit_any(uint8_t type, const uint8_t *data, size_t n, bool only
+ 	if (only_tnc && !aprs_s.cfg.kiss) {
+ 		return;
+ 	}
++	if (aprs_s.cfg.kiss) {
++		if (!aprs_s.kiss_workspace || n + 1u > KISS_FRAME_MAX ||
++		    !kissq_rx_push_kiss(&aprs_s.kissq, type, data, (uint16_t)n)) {
++			aprs_s.v.host_dropped++;
++			return;
++		}
++		aprs_s.v.host_out++;
++		return;
++	}
+ 	if (n + 1u > FRAME_BYTES) {
+ 		aprs_s.v.host_dropped++;
+ 		return;
+@@ -568,11 +595,86 @@ void aprs_ax25_init(uint32_t now_ms)
+ 	aprs_s.out_pos = 0;
+ 	aprs_s.out_esc = 0;
+ 	aprs_s.taken = 0;
++	aprs_s.kiss_workspace = false;
++	aprs_s.kiss_tx_taken = 0;
++	aprs_s.kiss_out_rec = 0;
++	aprs_s.kiss_out_pos = 0;
++	aprs_s.kiss_out_esc = 0;
++	kiss_owned = false;
++	kiss_lent_replay = false;
+ 	aprs_s.msg_seq = (uint16_t)(now_ms % 900u);
+ }
+ 
++// The replay workspace is lent to the KISS host path only while Tools > KISS is on. Called from the radio task.
++static void kiss_workspace_update(void)
++{
++	LOCK();
++	bool want = aprs_s.cfg.kiss;
++	UNLOCK();
++	if (want == kiss_owned) {
++		return;
++	}
++	if (want) {
++		const uint8_t *arena = NULL;
++		uint16_t bytes = 0;
++		bool lent = false;
++		if (board.dmr_replay != NULL && board.dmr_replay_bytes != 0) {
++#if CONFIG_DMR_REPLAY
++			if (ambeVoiceReplayLend()) {
++				arena = board.dmr_replay;
++				bytes = board.dmr_replay_bytes;
++				lent = true;
++			}
++#else
++			arena = board.dmr_replay;
++			bytes = board.dmr_replay_bytes;
++#endif
++		}
++#if !CONFIG_DMR_REPLAY
++		if (arena == NULL) {
++			arena = kiss_fallback;
++			bytes = (uint16_t)sizeof kiss_fallback;
++		}
++#else
++		(void)lent;
++#endif
++		LOCK();
++		if (arena != NULL) {
++			kissq_init(&aprs_s.kissq, (uint8_t *)arena, bytes);
++			aprs_s.kiss_workspace = true;
++		} else {
++			kissq_init(&aprs_s.kissq, NULL, 0);
++			aprs_s.kiss_workspace = false;
++		}
++		aprs_s.kiss_tx_taken = 0;
++		aprs_s.kiss_out_rec = 0;
++		aprs_s.kiss_out_pos = 0;
++		aprs_s.kiss_out_esc = 0;
++		UNLOCK();
++		kiss_lent_replay = lent;
++		kiss_owned = true;
++	} else {
++		LOCK();
++		kissq_clear(&aprs_s.kissq);
++		aprs_s.kiss_workspace = false;
++		aprs_s.kiss_tx_taken = 0;
++		aprs_s.kiss_out_rec = 0;
++		aprs_s.kiss_out_pos = 0;
++		aprs_s.kiss_out_esc = 0;
++		UNLOCK();
++#if CONFIG_DMR_REPLAY
++		if (kiss_lent_replay) {
++			ambeVoiceReplayReturn();
++		}
++#endif
++		kiss_lent_replay = false;
++		kiss_owned = false;
++	}
++}
++
+ void aprs_ax25_poll(uint32_t now_ms)
+ {
++	kiss_workspace_update();
+ 	if (codeplug_serial() != aprs_s.cp_serial || now_ms - aprs_s.ident_ms >= IDENT_CHECK_MS * 12u) {
+ 		aprs_ax25_identity();
+ 	}
+@@ -908,6 +1010,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
  	aprs_rx_frame(frame, n, aprs_s.now);
  }
  
@@ -219,7 +380,7 @@ index 649c6fa..e9616ac 100644
  #if CONFIG_DUAL_WATCH
  #define RX_PACKET_GAP_MS	75u	// bridge a board audio half and the radio poll, and cover closing flags
  #define RX_PACKET_MAX_MS	3000u	// a maximum stuffed AX.25 frame takes under 2.65 s at 1200 baud
-@@ -976,9 +999,12 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
+@@ -976,9 +1101,12 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
  			aprs_s.rx_peak = m;
  		}
  	}
@@ -234,7 +395,7 @@ index 649c6fa..e9616ac 100644
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
  			if (!aprs_s.rx_packet_seen || now_ms - aprs_s.rx_packet_last_ms >= RX_PACKET_GAP_MS) {
  				aprs_s.rx_packet_ms = now_ms;
-@@ -1022,6 +1048,8 @@ void aprs_rx_stop(void)
+@@ -1022,6 +1150,8 @@ void aprs_rx_stop(void)
  	if (!aprs_s.rx_running)
  		return;
  	if (rx_by_board()) {
@@ -243,7 +404,7 @@ index 649c6fa..e9616ac 100644
  		if (board.afsk->rx_stop != NULL)
  			board.afsk->rx_stop();
  	} else {
-@@ -1041,10 +1069,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1041,10 +1171,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  	bool own = rx_by_board();
  	bool sonde = !aprs_s.cfg.kiss && r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
@@ -267,7 +428,7 @@ index 649c6fa..e9616ac 100644
  	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
  	if (!want) {
-@@ -1061,7 +1101,34 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1061,7 +1203,34 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  			aprs_s.scope_count = 0;
  			UNLOCK();
  		}
@@ -303,7 +464,7 @@ index 649c6fa..e9616ac 100644
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1077,6 +1144,10 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1077,6 +1246,10 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  		UNLOCK();
  	}
  	if (aprs_s.rx_running) {
@@ -314,29 +475,56 @@ index 649c6fa..e9616ac 100644
  		uint16_t n = (uint16_t)(sizeof(aprs_s.rxbuf) / sizeof(aprs_s.rxbuf[0]));
  		uint16_t k;
  		while ((k = own ? h->rx_read(aprs_s.rxbuf, n) : (uint16_t)audio_mux_aprs_read(aprs_s.rxbuf, n)) != 0) {
-@@ -1177,6 +1248,68 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1154,8 +1327,10 @@ bool aprs_rx_listening(void)
+ bool aprs_rf_pending(void)
+ {
+ 	LOCK();
+-	bool p = aprs_s.tx_count > 0 && aprs_s.taken == 0 && aprs_s.block == APRS_OK &&
+-		 (int32_t)(aprs_s.now - aprs_s.rf_next_ms) >= 0;
++	bool queued = aprs_s.cfg.kiss ? (aprs_s.kiss_workspace && kissq_tx_count(&aprs_s.kissq) > 0 &&
++					 aprs_s.kiss_tx_taken == 0) :
++				       (aprs_s.tx_count > 0 && aprs_s.taken == 0);
++	bool p = queued && aprs_s.block == APRS_OK && (int32_t)(aprs_s.now - aprs_s.rf_next_ms) >= 0;
+ 	UNLOCK();
+ 	return p;
+ }
+@@ -1173,30 +1348,108 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ {
+ 	LOCK();
+ 	aprs_s.now = now_ms;
+-	if (aprs_s.tx_count == 0 || aprs_s.block != APRS_OK || aprs_s.taken != 0) {
++	bool kiss = aprs_s.cfg.kiss;
++	uint16_t qcount = kiss ? kissq_tx_count(&aprs_s.kissq) : (uint16_t)aprs_s.tx_count;
++	if (qcount == 0 || aprs_s.block != APRS_OK ||
++	    (kiss ? (aprs_s.kiss_tx_taken != 0 || !aprs_s.kiss_workspace) : aprs_s.taken != 0)) {
  		UNLOCK();
  		return false;
  	}
-+	uint8_t fec = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_fec : 0;
-+	uint8_t mod = aprs_s.cfg.kiss ? aprs_s.cfg.kiss_mod : SETTINGS_KISS_MOD_AFSK;
+-	uint8_t txdelay = aprs_s.cfg.kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
+-	uint16_t tail = aprs_s.cfg.kiss ?
++	uint8_t fec = kiss ? aprs_s.cfg.kiss_fec : 0;
++	uint8_t mod = kiss ? aprs_s.cfg.kiss_mod : SETTINGS_KISS_MOD_AFSK;
 +	bool psk = mod == SETTINGS_KISS_MOD_QPSK_A || mod == SETTINGS_KISS_MOD_QPSK_B ||
 +		   mod == SETTINGS_KISS_MOD_8PSK;
 +	bool gfsk = mod == SETTINGS_KISS_MOD_GFSK;
 +	uint8_t psk_speed = mod == SETTINGS_KISS_MOD_QPSK_A ? 3 : mod == SETTINGS_KISS_MOD_QPSK_B ? 1 : 2;
 +	uint8_t modem = gfsk ? GFSK_MODEM_CODE : psk ? psk_speed : 0;
-+	if (aprs_s.cfg.kiss && fec != 0) {
++	if (kiss && fec != 0) {
 +		// FEC framing: the radio wraps the AX.25 frame and hands the bits to the selected modem
 +		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
 +		// output with the first bit in bit 7, so the raw path and the PSK modulator use MSB first.
-+		uint8_t slot = aprs_s.txq[aprs_s.tx_head];
++		uint16_t flen = 0;
++		const uint8_t *fp = kissq_tx_peek(&aprs_s.kissq, 0, &flen);
++		if (fp == NULL) {
++			UNLOCK();
++			return false;
++		}
 +		size_t nbits = 0;
 +		bool have = false;
 +		if (fec >= 2) {
-+			size_t n = il2p_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, false, fec == 3,
-+					       aprs_s.tones, sizeof aprs_s.tones - 8u);
++			size_t n = il2p_encode(fp, flen, false, fec == 3, aprs_s.tones, sizeof aprs_s.tones - 8u);
 +			if (n == 0) {
-+				queue_drop(1);
++				kissq_tx_pop(&aprs_s.kissq, 1);
 +				aprs_s.v.rf_failed++;
 +				aprs_changed();
 +				UNLOCK();
@@ -346,8 +534,7 @@ index 649c6fa..e9616ac 100644
 +			nbits = (n + 8u) * 8u;
 +			have = true;
 +		} else {
-+			nbits = fx25_encode(aprs_s.pool[slot].data, aprs_s.pool[slot].len, aprs_s.tones,
-+					    sizeof aprs_s.tones * 8u);
++			nbits = fx25_encode(fp, flen, aprs_s.tones, sizeof aprs_s.tones * 8u);
 +			if (nbits != 0) {
 +				memset(aprs_s.tones + nbits / 8u, 0x55, 8);
 +				nbits += 64u;
@@ -362,7 +549,7 @@ index 649c6fa..e9616ac 100644
 +		if (have) {
 +			if (gfsk && fec == 1)
 +				gfsk_scramble_bits(aprs_s.tones, nbits, true);
-+			aprs_s.taken = 1;
++			aprs_s.kiss_tx_taken = 1;
 +			job->hz = aprs_cfg_freq(&aprs_s.cfg);
 +			job->narrow = aprs_s.cfg.narrow;
 +			job->level = APRS_LEVEL_DEFAULT;
@@ -380,45 +567,273 @@ index 649c6fa..e9616ac 100644
 +			return true;
 +		}
 +	}
- 	uint8_t txdelay = aprs_s.cfg.kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
- 	uint16_t tail = aprs_s.cfg.kiss ?
++	uint8_t txdelay = kiss ? aprs_s.tnc_txdelay : aprs_s.cfg.txdelay;
++	uint16_t tail = kiss ?
  		hdlc_flags_for_ms((uint16_t)(aprs_s.tnc_txtail * 10u), AFSK_BAUD, 1u) : TAIL_FLAGS;
-@@ -1216,6 +1349,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ 	if (tail > 255u) {
+ 		tail = 255u;
+ 	}
+ 	uint16_t flags = hdlc_flags_for_ms((uint16_t)(txdelay * 10u), AFSK_BAUD, MIN_FLAGS);
+ 	hdlc_enc_t e;
+-	uint8_t n = 0;
++	uint16_t n = 0;
+ 	for (;;) {
+ 		hdlc_enc_init(&e, aprs_s.tones, sizeof(aprs_s.tones));
+ 		bool ok = hdlc_enc_flags(&e, flags);
+ 		n = 0;
+ 		// Frames back to back, one flag between them, as many as fit with the tail. A flag leaves the NRZI level as
+ 		// it found it and resets the stuffing count, so taking the tail's extra flags back off is exact
+-		while (ok && n < aprs_s.tx_count) {
+-			uint8_t slot = aprs_s.txq[(aprs_s.tx_head + n) % FRAME_POOL];
++		while (ok && n < qcount) {
++			const uint8_t *fp;
++			uint16_t flen;
++			if (kiss) {
++				fp = kissq_tx_peek(&aprs_s.kissq, n, &flen);
++				if (fp == NULL) {
++					break;
++				}
++			} else {
++				uint8_t slot = aprs_s.txq[(aprs_s.tx_head + n) % FRAME_POOL];
++				fp = aprs_s.pool[slot].data;
++				flen = aprs_s.pool[slot].len;
++			}
+ 			hdlc_enc_t keep = e;
+-			if (!hdlc_enc_frame(&e, aprs_s.pool[slot].data, aprs_s.pool[slot].len) ||
+-			    !hdlc_enc_flags(&e, (uint16_t)tail)) {
++			if (!hdlc_enc_frame(&e, fp, flen) || !hdlc_enc_flags(&e, (uint16_t)tail)) {
+ 				e = keep;
+ 				break;
+ 			}
+@@ -1209,24 +1462,38 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ 		flags = MIN_FLAGS;	// a long preamble and a long frame: shorten the preamble
+ 	}
+ 	if (n == 0) {
+-		queue_drop(1);		// can't fit at all
++		if (kiss) {
++			kissq_tx_pop(&aprs_s.kissq, 1);
++		} else {
++			queue_drop(1);	// can't fit at all
++		}
+ 		aprs_s.v.rf_failed++;
+ 		aprs_changed();
+ 		UNLOCK();
  		return false;
  	}
  	hdlc_enc_flags(&e, (uint16_t)(tail - 1u));	// room checked above
+-	aprs_s.taken = n;
 +	if (gfsk)
 +		gfsk_scramble_bits(aprs_s.tones, e.nbits, false);
- 	aprs_s.taken = n;
++	if (kiss) {
++		aprs_s.kiss_tx_taken = n;
++		aprs_s.taken = 0;
++	} else {
++		aprs_s.taken = (uint8_t)n;
++		aprs_s.kiss_tx_taken = 0;
++	}
  	job->hz = aprs_cfg_freq(&aprs_s.cfg);
  	job->narrow = aprs_s.cfg.narrow;
-@@ -1224,6 +1359,8 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+ 	// The TNC's deviation is not an APRS setting: the board's nominal 1200 baud level, as the old KISS path used.
+-	job->level = aprs_s.cfg.kiss ? APRS_LEVEL_DEFAULT : aprs_s.cfg.level;
++	job->level = kiss ? APRS_LEVEL_DEFAULT : aprs_s.cfg.level;
  	job->tones = aprs_s.tones;
  	job->nbits = (uint16_t)e.nbits;
- 	job->kiss = aprs_s.cfg.kiss;
+-	job->kiss = aprs_s.cfg.kiss;
+-	job->fullduplex = aprs_s.cfg.kiss && aprs_s.tnc_fullduplex;
+-	job->persist = aprs_s.cfg.kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
+-	job->slot_ms = aprs_s.cfg.kiss ? aprs_s.tnc_slot_ms : APRS_CSMA_SLOT_MS;
++	job->kiss = kiss;
 +	job->kiss_speed = modem;
 +	job->kiss_fec = 0;
- 	job->fullduplex = aprs_s.cfg.kiss && aprs_s.tnc_fullduplex;
- 	job->persist = aprs_s.cfg.kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
- 	job->slot_ms = aprs_s.cfg.kiss ? aprs_s.tnc_slot_ms : APRS_CSMA_SLOT_MS;
++	job->fullduplex = kiss && aprs_s.tnc_fullduplex;
++	job->persist = kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
++	job->slot_ms = kiss ? aprs_s.tnc_slot_ms : APRS_CSMA_SLOT_MS;
+ 	aprs_s.v.rf_active = true;
+ 	aprs_changed();
+ 	UNLOCK();
+@@ -1237,37 +1504,56 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
+ {
+ 	LOCK();
+ 	aprs_s.now = now_ms;
+-	if (r == APRS_RF_SENT) {
+-		queue_drop(aprs_s.taken);
+-		aprs_s.v.rf_sent++;
+-	} else {
+-		if (r == APRS_RF_BUSY) {
+-			aprs_s.v.rf_busy++;
++	uint16_t ktaken = aprs_s.kiss_tx_taken;
++	if (ktaken != 0) {
++		if (r == APRS_RF_SENT) {
++			kissq_tx_pop(&aprs_s.kissq, ktaken);
++			aprs_s.v.rf_sent++;
+ 		} else {
+-			aprs_s.v.rf_failed++;
+-			aprs_s.v.rf_fail = (uint8_t)r;
+-		}
+-		// Retry our own frames, drop host frames (KISS has no acknowledgement) and keep the rest in order.
+-		uint8_t keep = 0, tmp[FRAME_POOL];
+-		for (uint8_t i = 0; i < aprs_s.taken && i < aprs_s.tx_count; i++) {
+-			uint8_t slot = aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL];
+-			if (aprs_s.pool[slot].kind != K_HOST && ++aprs_s.pool[slot].tries < RF_TRIES) {
+-				tmp[keep++] = slot;
++			if (r == APRS_RF_BUSY) {
++				aprs_s.v.rf_busy++;
+ 			} else {
+-				pool_free(slot);
++				aprs_s.v.rf_failed++;
++				aprs_s.v.rf_fail = (uint8_t)r;
+ 			}
++			// KISS host frames are never retried: the host's AX.25 layer owns retries.
++			kissq_tx_pop(&aprs_s.kissq, ktaken);
++			aprs_s.rf_next_ms = now_ms + RF_RETRY_MS;
+ 		}
+-		for (uint8_t i = aprs_s.taken; i < aprs_s.tx_count; i++) {
+-			tmp[keep++] = aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL];
+-		}
+-		for (uint8_t i = 0; i < keep; i++) {
+-			aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL] = tmp[i];
++		aprs_s.kiss_tx_taken = 0;
++	} else {
++		if (r == APRS_RF_SENT) {
++			queue_drop(aprs_s.taken);
++			aprs_s.v.rf_sent++;
++		} else {
++			if (r == APRS_RF_BUSY) {
++				aprs_s.v.rf_busy++;
++			} else {
++				aprs_s.v.rf_failed++;
++				aprs_s.v.rf_fail = (uint8_t)r;
++			}
++			// Retry our own frames, drop host frames (KISS has no acknowledgement) and keep the rest in order.
++			uint8_t keep = 0, tmp[FRAME_POOL];
++			for (uint8_t i = 0; i < aprs_s.taken && i < aprs_s.tx_count; i++) {
++				uint8_t slot = aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL];
++				if (aprs_s.pool[slot].kind != K_HOST && ++aprs_s.pool[slot].tries < RF_TRIES) {
++					tmp[keep++] = slot;
++				} else {
++					pool_free(slot);
++				}
++			}
++			for (uint8_t i = aprs_s.taken; i < aprs_s.tx_count; i++) {
++				tmp[keep++] = aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL];
++			}
++			for (uint8_t i = 0; i < keep; i++) {
++				aprs_s.txq[(aprs_s.tx_head + i) % FRAME_POOL] = tmp[i];
++			}
++			aprs_s.tx_count = keep;
++			aprs_s.tx_tail = (uint8_t)((aprs_s.tx_head + keep) % FRAME_POOL);
++			aprs_s.rf_next_ms = now_ms + RF_RETRY_MS;
+ 		}
+-		aprs_s.tx_count = keep;
+-		aprs_s.tx_tail = (uint8_t)((aprs_s.tx_head + keep) % FRAME_POOL);
+-		aprs_s.rf_next_ms = now_ms + RF_RETRY_MS;
++		aprs_s.taken = 0;
+ 	}
+-	aprs_s.taken = 0;
+ 	aprs_s.v.rf_active = false;
+ 	aprs_changed();
+ 	UNLOCK();
+@@ -1544,6 +1830,12 @@ void aprs_host_output_reset(void)
+ 	}
+ 	aprs_s.out_pos = 0;
+ 	aprs_s.out_esc = 0;
++	if (aprs_s.cfg.kiss && (aprs_s.kiss_out_pos != 0 || aprs_s.kiss_out_esc != 0)) {
++		kissq_rx_pop(&aprs_s.kissq, 1);
++	}
++	aprs_s.kiss_out_rec = 0;
++	aprs_s.kiss_out_pos = 0;
++	aprs_s.kiss_out_esc = 0;
+ 	UNLOCK();
+ }
+ 
+@@ -1551,6 +1843,49 @@ size_t aprs_host_output(uint8_t *out, size_t max)
+ {
+ 	LOCK();
+ 	size_t n = 0;
++	if (aprs_s.cfg.kiss) {
++		while (n < max) {
++			uint16_t len = 0;
++			const uint8_t *f = kissq_rx_peek(&aprs_s.kissq, 0, &len);
++			if (f == NULL) {
++				break;
++			}
++			if (aprs_s.kiss_out_esc != 0) {
++				out[n++] = aprs_s.kiss_out_esc;
++				aprs_s.kiss_out_esc = 0;
++				continue;
++			}
++			if (aprs_s.kiss_out_pos == 0) {
++				out[n++] = KISS_FEND;
++				aprs_s.kiss_out_pos = 1;
++				continue;
++			}
++			if (aprs_s.kiss_out_pos <= len) {
++				uint8_t b = f[aprs_s.kiss_out_pos - 1u];
++				aprs_s.kiss_out_pos++;
++				if (b == KISS_FEND) {
++					out[n++] = KISS_FESC;
++					aprs_s.kiss_out_esc = KISS_TFEND;
++				} else if (b == KISS_FESC) {
++					out[n++] = KISS_FESC;
++					aprs_s.kiss_out_esc = KISS_TFESC;
++				} else {
++					out[n++] = b;
++				}
++				continue;
++			}
++			if (aprs_s.kiss_out_pos == len + 1u) {
++				out[n++] = KISS_FEND;
++				aprs_s.kiss_out_pos++;
++				continue;
++			}
++			kissq_rx_pop(&aprs_s.kissq, 1);
++			aprs_s.kiss_out_pos = 0;
++			aprs_s.kiss_out_esc = 0;
++		}
++		UNLOCK();
++		return n;
++	}
+ 	while (n < max) {
+ 		if (aprs_s.out_slot == 0xFFu) {
+ 			if (aprs_s.rx_count == 0) {
 diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
-index 0d92ab8..c6cebc7 100644
+index 0d92ab8..e3dc931 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
-@@ -15,7 +15,11 @@
+@@ -15,13 +15,18 @@
  #include "aprs/aprs_igate.h"	// the digipeater modes are a setting
  #if CONFIG_APRS_AFSK
  #include "aprs/afsk.h"
 +#include "aprs/il2p.h"
  #include "aprs/kiss.h"
++#include "aprs/kissq.h"
 +#include "aprs/psk.h"
 +#include "aprs/gfsk.h"
 +#include "aprs/fx25.h"
  
- #define TONES_BYTES	480		// one transmission: a max frame, 300 ms preamble and 500 ms tail
- // One 8-slot pool for both directions: the link is half duplex, so a full mod-8 host window and its received
-@@ -56,6 +60,10 @@ typedef struct {
+-#define TONES_BYTES	480		// one transmission: a max frame, 300 ms preamble and 500 ms tail
+-// One 8-slot pool for both directions: the link is half duplex, so a full mod-8 host window and its received
+-// counterpart never need separate buffers. A slot holds a TX AX.25 frame or a received KISS frame (type + payload).
++#define TONES_BYTES	1536		// one transmission: a 1 KiB frame, 300 ms preamble and 500 ms tail
++// One 8-slot pool for the radio's own APRS frames (and the host's frames when KISS is off).
++// While KISS is on, host traffic uses the variable-length queue in the borrowed replay workspace.
+ #define FRAME_POOL	8
+-#define FRAME_BYTES	(KISS_FRAME_MAX + 1u)	// the type byte and the largest payload (an iGate line is one longer)
++#define FRAME_BYTES	(AX25_TNC2_MAX + 2u)	// the type byte and an iGate line plus margin
+ 
+ typedef struct {
+ 	uint16_t len;			// TX: AX.25 length; RX: KISS type and payload length
+@@ -54,8 +59,19 @@ typedef struct {
+ 	uint16_t out_pos;		// 0 opening FEND, then type/data, then closing FEND
+ 	uint8_t out_esc;		// a pending TFEND/TFESC, 0 = none
  	uint8_t taken;		// frames in the transmission under way
++	// Transparent KISS traffic while the host owns the channel: two variable FIFOs in one borrowed arena
++	kissq_t kissq;
++	bool kiss_workspace;		// the KISS FIFOs are initialized
++	uint16_t kiss_tx_taken;		// KISS TX records included in the RF job under way
++	uint16_t kiss_out_rec;		// KISS RX record being drained, index from the head
++	uint16_t kiss_out_pos;		// payload bytes done in that record
++	uint8_t kiss_out_esc;		// pending TFEND/TFESC, 0 = none
  	uint32_t rf_next_ms;	// no transmission before
  	uint8_t tones[TONES_BYTES];
 +	il2p_rec_t il2p;		// IL2P receive state (the KISS TNC's framing)
@@ -428,7 +843,7 @@ index 0d92ab8..c6cebc7 100644
  	struct {
  		bool active;
  		char to[AX25_CALL_LEN + 4];
-@@ -86,6 +94,11 @@ typedef struct {
+@@ -86,6 +102,11 @@ typedef struct {
  	uint8_t nmsg;
  	aprs_dedup_t dedup_gate, dedup_digi, dedup_is;
  	afsk_demod_t demod;
@@ -440,6 +855,24 @@ index 0d92ab8..c6cebc7 100644
  	bool rx_running;
  	uint16_t rx_peak;
  	int16_t scope_samples[APRS_SCOPE_SAMPLES];
+diff --git a/core/aprs/ax25.h b/core/aprs/ax25.h
+index 637db75..3dab4eb 100644
+--- a/core/aprs/ax25.h
++++ b/core/aprs/ax25.h
+@@ -14,11 +14,13 @@
+ #define AX25_ADDR_BYTES		7
+ #define AX25_MAX_DIGIS		8
+ #define AX25_INFO_MAX		256
++#define AX25_TNC_INFO_MAX	1024	// transparent KISS TNC: larger information fields (Dire Wolf/Linux PACLEN)
+ #define AX25_CONTROL_UI		0x03
+ #define AX25_PID_NONE		0xF0	// no layer 3
+ // Header (destination, source, 8 digipeaters), control, PID, information field; without the FCS
+ // two addresses + 8 digis, a two-byte modulo-128 control, a PID, and the info field (AX.25 v2.2)
+ #define AX25_FRAME_MAX		(AX25_ADDR_BYTES * (2 + AX25_MAX_DIGIS) + 3 + AX25_INFO_MAX)
++#define AX25_TNC_FRAME_MAX	(AX25_ADDR_BYTES * (2 + AX25_MAX_DIGIS) + 3 + AX25_TNC_INFO_MAX)
+ #define AX25_TNC2_MAX		(10 * (2 + AX25_MAX_DIGIS + 2) + AX25_INFO_MAX + 2)
+ 
+ typedef struct {
 diff --git a/core/aprs/fx25.c b/core/aprs/fx25.c
 new file mode 100644
 index 0000000..d390ab6
@@ -1275,6 +1708,19 @@ index 0000000..bf69870
 +void gfsk_demod(gfsk_demod_t *d, const int16_t *s, size_t n);
 +
 +#endif
+diff --git a/core/aprs/hdlc.h b/core/aprs/hdlc.h
+index 8982093..344a0d0 100644
+--- a/core/aprs/hdlc.h
++++ b/core/aprs/hdlc.h
+@@ -14,7 +14,7 @@
+ 
+ #define HDLC_FLAG		0x7Eu
+ #define HDLC_FRAME_MIN		(2u * AX25_ADDR_BYTES + 1u + 2u)	// two addresses, control, FCS (an S/U frame has no PID)
+-#define HDLC_BUF_MAX		(AX25_FRAME_MAX + 2u)			// a frame and its FCS
++#define HDLC_BUF_MAX		(AX25_TNC_FRAME_MAX + 2u)		// a frame and its FCS
+ 
+ // Tone sequence bits: bit i of the buffer is byte i / 8, bit i % 8 (LSB first)
+ static inline bool hdlc_tone_bit(const uint8_t *tones, uint32_t i)
 diff --git a/core/aprs/il2p.c b/core/aprs/il2p.c
 new file mode 100644
 index 0000000..534469a
@@ -2063,6 +2509,380 @@ index 0000000..b4c7637
 +void il2p_rec_tick(il2p_rec_t *r, uint32_t now_ms);
 +
 +#endif
+diff --git a/core/aprs/kiss.h b/core/aprs/kiss.h
+index aa962e0..57c566d 100644
+--- a/core/aprs/kiss.h
++++ b/core/aprs/kiss.h
+@@ -29,7 +29,8 @@
+ #define KISS_TAG_IS_LINE	'G'	// SetHardware: an APRS-IS (TNC2) line
+ #define KISS_TAG_NMEA		'N'	// SetHardware: an NMEA sentence
+ 
+-#define KISS_FRAME_MAX		(1u + AX25_TNC2_MAX)	// the type byte and the largest payload we take
++#define KISS_DATA_MAX		AX25_TNC_FRAME_MAX	// the type byte and the largest payload we take
++#define KISS_FRAME_MAX		(1u + KISS_DATA_MAX)	// the type byte and the largest payload we take
+ 
+ // Encode type + data into out; returns the length (0 when it doesn't fit max). Worst case 2 * (n + 1) + 2 bytes
+ size_t kiss_encode(uint8_t type, const uint8_t *data, size_t n, uint8_t *out, size_t max);
+diff --git a/core/aprs/kissq.c b/core/aprs/kissq.c
+new file mode 100644
+index 0000000..25dc7a3
+--- /dev/null
++++ b/core/aprs/kissq.c
+@@ -0,0 +1,301 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Variable-length KISS frame queue over one shared arena (kissq.h).
++#include <string.h>
++#include "aprs/kissq.h"
++
++static uint16_t get_len(const uint8_t *p)
++{
++	return (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
++}
++
++static void put_len(uint8_t *p, uint16_t n)
++{
++	p[0] = (uint8_t)n;
++	p[1] = (uint8_t)(n >> 8);
++}
++
++static void compact_tx(kissq_t *q)
++{
++	if (q->tx_head == q->tx_tail) {
++		q->tx_head = q->tx_tail = 0;
++		return;
++	}
++	if (q->tx_head == 0) {
++		return;
++	}
++	uint16_t live = (uint16_t)(q->tx_tail - q->tx_head);
++	memmove(q->arena, q->arena + q->tx_head, live);
++	q->tx_head = 0;
++	q->tx_tail = live;
++}
++
++static void compact_rx(kissq_t *q)
++{
++	if (q->rx_head == q->rx_tail) {
++		q->rx_head = q->rx_tail = 0;
++		return;
++	}
++	if (q->rx_head == 0) {
++		return;
++	}
++	uint8_t *base = q->arena + q->tx_cap;
++	uint16_t live = (uint16_t)(q->rx_tail - q->rx_head);
++	memmove(base, base + q->rx_head, live);
++	q->rx_head = 0;
++	q->rx_tail = live;
++}
++
++// Make room for need more TX bytes by moving the boundary up; move live RX bytes with their region.
++static bool grow_tx(kissq_t *q, uint16_t need)
++{
++	compact_rx(q);
++	uint16_t rx_live = q->rx_tail;
++	uint16_t rx_size = (uint16_t)(q->bytes - q->tx_cap);
++	uint16_t rx_keep = rx_live > q->rx_min ? rx_live : q->rx_min;
++	if (rx_size < need || (uint16_t)(rx_size - need) < rx_keep) {
++		return false;
++	}
++	if (rx_live != 0) {
++		memmove(q->arena + q->tx_cap + need, q->arena + q->tx_cap, rx_live);
++	}
++	q->tx_cap = (uint16_t)(q->tx_cap + need);
++	q->rx_head = 0;
++	q->rx_tail = rx_live;
++	return true;
++}
++
++// Make room for need more RX bytes by moving the boundary down and the live RX bytes with it.
++static bool grow_rx(kissq_t *q, uint16_t need)
++{
++	compact_tx(q);
++	uint16_t tx_live = q->tx_tail;
++	if (need > q->tx_cap || (uint16_t)(q->tx_cap - need) < tx_live) {
++		return false;
++	}
++	uint16_t rx_live = (uint16_t)(q->rx_tail - q->rx_head);
++	uint8_t *old_base = q->arena + q->tx_cap;
++	uint8_t *new_base = q->arena + (q->tx_cap - need);
++	if (rx_live != 0) {
++		memmove(new_base, old_base, rx_live);
++	}
++	q->tx_cap = (uint16_t)(q->tx_cap - need);
++	q->rx_head = 0;
++	q->rx_tail = rx_live;
++	return true;
++}
++
++static bool push(kissq_t *q, bool tx, const uint8_t *frame, uint16_t n)
++{
++	if (q == NULL || q->arena == NULL || q->bytes == 0 || frame == NULL || n == 0) {
++		return false;
++	}
++	uint32_t rec = 2u + n;
++	if (rec > q->bytes || rec > 0xFFFFu) {
++		return false;
++	}
++	if (tx) {
++		compact_tx(q);
++		uint32_t end = (uint32_t)q->tx_tail + rec;
++		if (end > q->tx_cap) {
++			uint32_t need = end - q->tx_cap;
++			if (need > 0xFFFFu || !grow_tx(q, (uint16_t)need)) {
++				return false;
++			}
++		}
++		put_len(q->arena + q->tx_tail, n);
++		memcpy(q->arena + q->tx_tail + 2u, frame, n);
++		q->tx_tail = (uint16_t)(q->tx_tail + rec);
++		q->tx_count++;
++		return true;
++	}
++	compact_rx(q);
++	uint32_t rx_size = (uint32_t)q->bytes - q->tx_cap;
++	uint32_t end = (uint32_t)q->rx_tail + rec;
++	if (end > rx_size) {
++		uint32_t need = end - rx_size;
++		if (need > 0xFFFFu || !grow_rx(q, (uint16_t)need)) {
++			return false;
++		}
++		rx_size = (uint32_t)q->bytes - q->tx_cap;
++		if (end > rx_size) {
++			return false;
++		}
++	}
++	uint8_t *base = q->arena + q->tx_cap;
++	put_len(base + q->rx_tail, n);
++	memcpy(base + q->rx_tail + 2u, frame, n);
++	q->rx_tail = (uint16_t)(q->rx_tail + rec);
++	q->rx_count++;
++	return true;
++}
++
++bool kissq_tx_push(kissq_t *q, const uint8_t *frame, uint16_t n)
++{
++	return push(q, true, frame, n);
++}
++
++bool kissq_rx_push(kissq_t *q, const uint8_t *frame, uint16_t n)
++{
++	return push(q, false, frame, n);
++}
++
++bool kissq_rx_push_kiss(kissq_t *q, uint8_t type, const uint8_t *data, uint16_t n)
++{
++	if (q == NULL || q->arena == NULL || q->bytes == 0 || n == 0 || (uint32_t)n + 1u > q->bytes) {
++		return false;
++	}
++	uint32_t rec = 2u + 1u + n;
++	if (rec > q->bytes) {
++		return false;
++	}
++	compact_rx(q);
++	uint32_t rx_size = (uint32_t)q->bytes - q->tx_cap;
++	uint32_t end = (uint32_t)q->rx_tail + rec;
++	if (end > rx_size) {
++		uint32_t need = end - rx_size;
++		if (need > 0xFFFFu || !grow_rx(q, (uint16_t)need)) {
++			return false;
++		}
++		rx_size = (uint32_t)q->bytes - q->tx_cap;
++		if (end > rx_size) {
++			return false;
++		}
++	}
++	uint8_t *base = q->arena + q->tx_cap;
++	put_len(base + q->rx_tail, (uint16_t)(n + 1u));
++	base[q->rx_tail + 2u] = type;
++	if (data != NULL && n != 0) {
++		memcpy(base + q->rx_tail + 3u, data, n);
++	}
++	q->rx_tail = (uint16_t)(q->rx_tail + rec);
++	q->rx_count++;
++	return true;
++}
++
++void kissq_init(kissq_t *q, uint8_t *arena, uint16_t bytes)
++{
++	memset(q, 0, sizeof(*q));
++	q->arena = arena;
++	q->bytes = bytes;
++	q->rx_min = bytes >= KISSQ_RX_MIN ? KISSQ_RX_MIN : bytes;
++	// Start with the whole arena as the RX region; TX grows from zero when needed.
++	q->tx_cap = 0;
++}
++
++void kissq_clear(kissq_t *q)
++{
++	uint8_t *arena = q->arena;
++	uint16_t bytes = q->bytes;
++	uint16_t rx_min = q->rx_min;
++	memset(q, 0, sizeof(*q));
++	q->arena = arena;
++	q->bytes = bytes;
++	q->rx_min = rx_min;
++	q->tx_cap = 0;
++}
++
++static const uint8_t *peek(const kissq_t *q, bool tx, uint16_t index, uint16_t *n)
++{
++	if (q == NULL || q->arena == NULL || index >= (tx ? q->tx_count : q->rx_count)) {
++		return NULL;
++	}
++	const uint8_t *base = tx ? q->arena : q->arena + q->tx_cap;
++	uint16_t head = tx ? q->tx_head : q->rx_head;
++	uint16_t tail = tx ? q->tx_tail : q->rx_tail;
++	uint16_t off = head;
++	for (uint16_t i = 0; i < index; i++) {
++		if (off + 2u > tail) {
++			return NULL;
++		}
++		uint16_t len = get_len(base + off);
++		if (off + 2u + len > tail) {
++			return NULL;
++		}
++		off = (uint16_t)(off + 2u + len);
++	}
++	if (off + 2u > tail) {
++		return NULL;
++	}
++	uint16_t len = get_len(base + off);
++	if (off + 2u + len > tail) {
++		return NULL;
++	}
++	if (n != NULL) {
++		*n = len;
++	}
++	return base + off + 2u;
++}
++
++const uint8_t *kissq_tx_peek(const kissq_t *q, uint16_t index, uint16_t *n)
++{
++	return peek(q, true, index, n);
++}
++
++const uint8_t *kissq_rx_peek(const kissq_t *q, uint16_t index, uint16_t *n)
++{
++	return peek(q, false, index, n);
++}
++
++static void pop(kissq_t *q, bool tx, uint16_t count)
++{
++	if (q == NULL || q->arena == NULL) {
++		return;
++	}
++	uint8_t *base = tx ? q->arena : q->arena + q->tx_cap;
++	uint16_t *head = tx ? &q->tx_head : &q->rx_head;
++	uint16_t tail = tx ? q->tx_tail : q->rx_tail;
++	uint16_t *total = tx ? &q->tx_count : &q->rx_count;
++	uint16_t off = *head;
++	while (count > 0 && *total > 0) {
++		if (off + 2u > tail) {
++			off = tail;
++			break;
++		}
++		uint16_t len = get_len(base + off);
++		if (off + 2u + len > tail) {
++			off = tail;
++			break;
++		}
++		off = (uint16_t)(off + 2u + len);
++		(*total)--;
++		count--;
++	}
++	*head = off;
++	if (q->tx_head == q->tx_tail) {
++		q->tx_head = q->tx_tail = 0;
++	}
++	if (q->rx_head == q->rx_tail) {
++		q->rx_head = q->rx_tail = 0;
++	}
++}
++
++void kissq_tx_pop(kissq_t *q, uint16_t count)
++{
++	pop(q, true, count);
++}
++
++void kissq_rx_pop(kissq_t *q, uint16_t count)
++{
++	pop(q, false, count);
++}
++
++uint16_t kissq_tx_count(const kissq_t *q)
++{
++	return q != NULL ? q->tx_count : 0;
++}
++
++uint16_t kissq_rx_count(const kissq_t *q)
++{
++	return q != NULL ? q->rx_count : 0;
++}
++
++uint16_t kissq_tx_bytes(const kissq_t *q)
++{
++	return (q != NULL && q->tx_tail >= q->tx_head) ? (uint16_t)(q->tx_tail - q->tx_head) : 0;
++}
++
++uint16_t kissq_rx_bytes(const kissq_t *q)
++{
++	return (q != NULL && q->rx_tail >= q->rx_head) ? (uint16_t)(q->rx_tail - q->rx_head) : 0;
++}
+diff --git a/core/aprs/kissq.h b/core/aprs/kissq.h
+new file mode 100644
+index 0000000..3815b17
+--- /dev/null
++++ b/core/aprs/kissq.h
+@@ -0,0 +1,47 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Variable-length KISS frame queue over one shared arena: two compact FIFOs (TX from the host and RX to the host)
++// with one movable boundary. The radio is half duplex, so usually only one FIFO has depth; the other borrows the
++// same bytes. No frame-count limit, only the arena's byte budget and the per-record 16-bit length.
++#ifndef RFOUNDRY_KISSQ_H
++#define RFOUNDRY_KISSQ_H
++
++#include <stdint.h>
++#include <stdbool.h>
++#include <stddef.h>
++
++// Bytes always kept available to RX when TX grows, enough for an S/RR frame record.
++#define KISSQ_RX_MIN	64u
++
++typedef struct {
++	uint8_t *arena;
++	uint16_t bytes;
++	uint16_t tx_cap;		// TX region [0, tx_cap), RX region [tx_cap, bytes)
++	uint16_t tx_head, tx_tail;	// live TX bytes in the TX region
++	uint16_t tx_count;
++	uint16_t rx_head, rx_tail;	// live RX bytes relative to the RX region start
++	uint16_t rx_count;
++	uint16_t rx_min;
++} kissq_t;
++
++void kissq_init(kissq_t *q, uint8_t *arena, uint16_t bytes);
++void kissq_clear(kissq_t *q);
++
++bool kissq_tx_push(kissq_t *q, const uint8_t *frame, uint16_t n);
++bool kissq_rx_push(kissq_t *q, const uint8_t *frame, uint16_t n);
++// RX convenience: store a KISS type byte followed by data as one record.
++bool kissq_rx_push_kiss(kissq_t *q, uint8_t type, const uint8_t *data, uint16_t n);
++
++// Record index from the head (0 is the oldest). The pointer is valid until the next queue operation.
++const uint8_t *kissq_tx_peek(const kissq_t *q, uint16_t index, uint16_t *n);
++const uint8_t *kissq_rx_peek(const kissq_t *q, uint16_t index, uint16_t *n);
++
++void kissq_tx_pop(kissq_t *q, uint16_t count);
++void kissq_rx_pop(kissq_t *q, uint16_t count);
++
++uint16_t kissq_tx_count(const kissq_t *q);
++uint16_t kissq_rx_count(const kissq_t *q);
++uint16_t kissq_tx_bytes(const kissq_t *q);
++uint16_t kissq_rx_bytes(const kissq_t *q);
++
++#endif
 diff --git a/core/aprs/psk.c b/core/aprs/psk.c
 new file mode 100644
 index 0000000..e07d2b5
@@ -2582,8 +3402,325 @@ index 0000000..58585ac
 +void psk_demod(psk_demod_t *d, const int16_t *s, size_t n);
 +
 +#endif
+diff --git a/core/dmr/ambe/ambeVoice.c b/core/dmr/ambe/ambeVoice.c
+index 758f44b..27263dc 100644
+--- a/core/dmr/ambe/ambeVoice.c
++++ b/core/dmr/ambe/ambeVoice.c
+@@ -176,7 +176,7 @@ static struct {
+ 	uint8_t *storage;
+ 	const dmr_caller_t *caller;
+ 	uint16_t frames, next;
+-	bool enabled, ready, playing, good, keep_stream;
++	bool enabled, ready, playing, good, keep_stream, lent;
+ #if CONFIG_NXDN
+ 	bool nxdn;
+ #endif
+@@ -256,6 +256,54 @@ void ambeVoiceReplayRetune(void)
+ 		replay_unlock();
+ }
+ 
++bool ambeVoiceReplayLend(void)
++{
++	if (replay_lock != NULL)
++		replay_lock();
++	if (replay.storage == NULL) {
++		if (replay_unlock != NULL)
++			replay_unlock();
++		return false;
++	}
++	replay_cancel();
++	replay_clear();
++	replay.enabled = false;
++	replay.lent = true;
++	if (replay_unlock != NULL)
++		replay_unlock();
++	return true;
++}
++
++void ambeVoiceReplayReturn(void)
++{
++	uint8_t *storage = NULL;
++	if (replay_lock != NULL)
++		replay_lock();
++	replay_cancel();
++	replay_clear();
++	replay.lent = false;
++	replay.enabled = false;
++	replay.ready = replay.good = false;
++	replay.next = 0;
++	replay.keep_stream = false;
++	storage = replay.storage;
++	if (replay_unlock != NULL)
++		replay_unlock();
++	if (storage != NULL) {
++		memset(storage, 0, AMBE_REPLAY_BYTES);
++	}
++}
++
++bool ambeVoiceReplayLent(void)
++{
++	if (replay_lock != NULL)
++		replay_lock();
++	bool lent = replay.lent;
++	if (replay_unlock != NULL)
++		replay_unlock();
++	return lent;
++}
++
+ void ambeVoiceReplayEnable(bool on)
+ {
+ 	if (replay_lock != NULL)
+@@ -264,7 +312,7 @@ void ambeVoiceReplayEnable(bool on)
+ 		replay_cancel();
+ 		replay_clear();
+ 	}
+-	replay.enabled = on && replay.storage != NULL;
++	replay.enabled = on && replay.storage != NULL && !replay.lent;
+ 	if (replay_unlock != NULL)
+ 		replay_unlock();
+ }
+diff --git a/core/dmr/ambe/ambeVoice.h b/core/dmr/ambe/ambeVoice.h
+index a7724c5..d6a8d39 100644
+--- a/core/dmr/ambe/ambeVoice.h
++++ b/core/dmr/ambe/ambeVoice.h
+@@ -80,6 +80,11 @@ const dmr_voice_sink_t *ambeVoiceSink(void);
+ #define AMBE_REPLAY_PLAYING	0x04u
+ void ambeVoiceReplaySetLock(void (*lock)(void), void (*unlock)(void));
+ void ambeVoiceReplayInit(uint8_t storage[AMBE_REPLAY_BYTES]);
++// Lend the replay storage to another subsystem (the KISS TNC while it is on): stop and disable replay.
++// Return clears the whole storage and resets replay; the user must enable it again.
++bool ambeVoiceReplayLend(void);
++void ambeVoiceReplayReturn(void);
++bool ambeVoiceReplayLent(void);
+ void ambeVoiceReplayEnable(bool on);
+ uint8_t ambeVoiceReplayFlags(void);
+ const dmr_voice_sink_t *ambeVoiceDmrSink(void);
+diff --git a/core/net/kiss_tcp.c b/core/net/kiss_tcp.c
+index b946a38..a1bab82 100644
+--- a/core/net/kiss_tcp.c
++++ b/core/net/kiss_tcp.c
+@@ -8,6 +8,7 @@
+ // closing would otherwise hold the port).
+ #include "config.h"
+ #if CONFIG_NET_KISS	// the whole file
++#include <string.h>
+ #include "net/net_svc.h"
+ #include "net/net.h"
+ #include "net/tcp.h"
+@@ -20,10 +21,23 @@
+ 
+ static int client = -1;
+ static kiss_dec_t in;
++static struct {
++	uint8_t buf[KISS_FRAME_MAX];
++	uint16_t len, pos;
++	uint8_t esc;
++	bool active;
++} out;
+ static struct {
+ 	uint32_t conns, frames_in, frames_out, dropped;
+ } st;
+ 
++static void out_reset(void)
++{
++	out.len = out.pos = 0;
++	out.esc = 0;
++	out.active = false;
++}
++
+ static void k_opened(int c)
+ {
+ 	if (client >= 0) {
+@@ -31,6 +45,7 @@ static void k_opened(int c)
+ 	}
+ 	client = c;
+ 	kiss_dec_init(&in);
++	out_reset();
+ 	net_tnc_reset();
+ 	st.conns++;
+ }
+@@ -55,6 +70,7 @@ static void k_peer_closed(int c)
+ 	tcp_close(c);
+ 	if (c == client) {
+ 		client = -1;
++		out_reset();
+ 		net_tnc_reset();
+ 	}
+ }
+@@ -64,6 +80,7 @@ static void k_closed(int c, bool error)
+ 	(void)error;
+ 	if (c == client) {
+ 		client = -1;
++		out_reset();
+ 		net_tnc_reset();
+ 	}
+ }
+@@ -75,6 +92,7 @@ static const tcp_app_t app = {
+ void kiss_tcp_start(void)
+ {
+ 	client = -1;
++	out_reset();
+ 	tcp_listen(NET_KISS_PORT, &app);
+ }
+ 
+@@ -83,36 +101,84 @@ bool kiss_tcp_active(void)
+ 	return (client >= 0) && aprs_host_enabled();
+ }
+ 
+-bool kiss_tcp_room(size_t n)
++bool kiss_tcp_busy(void)
+ {
+-	return (client >= 0) && ((size_t)tcp_space(client) >= n);
++	return out.active;
+ }
+ 
+-void kiss_tcp_frame(const uint8_t *f, size_t n)
++bool kiss_tcp_room(size_t n)
+ {
+-	uint8_t buf[CHUNK + 2];
+-	size_t k = 0;
++	return (client >= 0) && !out.active && ((size_t)tcp_space(client) >= n);
++}
+ 
+-	if (!kiss_tcp_room(2u * n + 2u)) {
+-		st.dropped++;
++void kiss_tcp_poll(void)
++{
++	if (client < 0 || !out.active) {
+ 		return;
+ 	}
+-	buf[k++] = KISS_FEND;
+-	for (size_t i = 0; i < n; i++) {
+-		if ((f[i] == KISS_FEND) || (f[i] == KISS_FESC)) {
+-			buf[k++] = KISS_FESC;
+-			buf[k++] = (f[i] == KISS_FEND) ? KISS_TFEND : KISS_TFESC;
+-		} else {
+-			buf[k++] = f[i];
++	uint8_t buf[CHUNK];
++	while (out.active) {
++		int space = tcp_space(client);
++		if (space <= 0) {
++			break;
+ 		}
+-		if (k >= CHUNK) {
+-			tcp_write(client, buf, (int)k);
+-			k = 0;
++		size_t k = 0;
++		while (k < sizeof buf && (int)k < space && out.active) {
++			if (out.esc != 0) {
++				buf[k++] = out.esc;
++				out.esc = 0;
++				continue;
++			}
++			if (out.pos == 0) {
++				buf[k++] = KISS_FEND;
++				out.pos = 1;
++				continue;
++			}
++			if (out.pos <= out.len) {
++				uint8_t b = out.buf[out.pos - 1u];
++				out.pos++;
++				if (b == KISS_FEND) {
++					buf[k++] = KISS_FESC;
++					out.esc = KISS_TFEND;
++				} else if (b == KISS_FESC) {
++					buf[k++] = KISS_FESC;
++					out.esc = KISS_TFESC;
++				} else {
++					buf[k++] = b;
++				}
++				continue;
++			}
++			if (out.pos == out.len + 1u) {
++				buf[k++] = KISS_FEND;
++				out.pos++;
++				out.active = false;
++				st.frames_out++;
++				continue;
++			}
++			out.active = false;
+ 		}
++		if (k == 0) {
++			break;
++		}
++		int w = tcp_write(client, buf, (int)k);
++		if (w <= 0) {
++			break;
++		}
++	}
++}
++
++void kiss_tcp_frame(const uint8_t *f, size_t n)
++{
++	if (client < 0 || out.active || f == NULL || n == 0 || n > sizeof out.buf) {
++		st.dropped++;
++		return;
+ 	}
+-	buf[k++] = KISS_FEND;
+-	tcp_write(client, buf, (int)k);
+-	st.frames_out++;
++	memcpy(out.buf, f, n);
++	out.len = (uint16_t)n;
++	out.pos = 0;
++	out.esc = 0;
++	out.active = true;
++	kiss_tcp_poll();
+ }
+ 
+ void kiss_tcp_view(dl_text_t *t)
+diff --git a/core/net/net.c b/core/net/net.c
+index eb4219f..8ab5111 100644
+--- a/core/net/net.c
++++ b/core/net/net.c
+@@ -45,11 +45,12 @@ const radio_view_t *net_radio_view(void)
+ #endif
+ #if !CONFIG_NET_KISS
+ #define kiss_tcp_active()	false
++#define kiss_tcp_busy()		false
+ #define kiss_tcp_room(n)	false
++#define kiss_tcp_poll()		do { } while (0)
+ #define kiss_tcp_frame(f, n)	do { } while (0)
+ #endif
+ 
+-#define KISS_WIRE_MAX	(2u * KISS_FRAME_MAX + 2u)	// the longest frame, every byte escaped
+ #define PUMP_CHUNK	32
+ 
+ static kiss_dec_t tnc_out;	// the APRS engine's KISS output, decoded again to route it frame by frame
+@@ -62,8 +63,8 @@ bool net_tnc_taken(void)
+ // Room for any frame that may complete in the next chunk
+ static bool tnc_room(void)
+ {
+-	return (!kiss_tcp_active() || kiss_tcp_room(KISS_WIRE_MAX + PUMP_CHUNK)) &&
+-	       (!aprsis_online() || aprsis_room(KISS_FRAME_MAX + 2u + PUMP_CHUNK));
++	return (!kiss_tcp_active() || (!kiss_tcp_busy() && kiss_tcp_room(2u * PUMP_CHUNK + 2u))) &&
++	       (!aprsis_online() || aprsis_room(AX25_TNC2_MAX + 4u + PUMP_CHUNK));
+ }
+ 
+ // SetHardware 'G' lines to APRS-IS while it is logged in, everything else to the KISS client
+@@ -90,6 +91,7 @@ static void tnc_pump(void)
+ {
+ 	uint8_t chunk[PUMP_CHUNK];
+ 
++	kiss_tcp_poll();
+ 	if (!net_tnc_taken()) {
+ 		return;
+ 	}
+diff --git a/core/net/net_svc.h b/core/net/net_svc.h
+index c12fa47..538f427 100644
+--- a/core/net/net_svc.h
++++ b/core/net/net_svc.h
+@@ -26,7 +26,9 @@ const radio_view_t *net_radio_view(void);
+ // KISS over TCP (kiss_tcp.c): one client, bridged to the transparent KISS TNC (aprs_host.c)
+ void kiss_tcp_start(void);
+ bool kiss_tcp_active(void);		// a client is connected (and Tools > KISS on USB is on)
++bool kiss_tcp_busy(void);		// a frame is still being streamed to the client
+ bool kiss_tcp_room(size_t n);		// the client's transmit buffer takes n more bytes
++void kiss_tcp_poll(void);		// stream the pending frame as TCP space allows
+ void kiss_tcp_frame(const uint8_t *f, size_t n);	// one frame (type byte first) to the client, KISS encoded
+ void kiss_tcp_view(dl_text_t *t);
+ #endif
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
-index 367b071..b4d570f 100644
+index 367b071..d59f981 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
 @@ -12,6 +12,7 @@
@@ -2594,6 +3731,15 @@ index 367b071..b4d570f 100644
  #include "hal_dtmf.h"
  #include "codeplug/codeplug_modes.h"	// channel kinds (docs/spec/channel-modes.md): parked channels, in every build
  #include "codeplug/codeplug_tag.h"	// CODEPLUG_SYSTEM_NONE
+@@ -6852,7 +6853,7 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+ #define APRS_SETTLE_MS		50	// the receiver settles on the frequency before the first carrier check
+ #define APRS_TNC_HOLD_MS	500u	// KISS: quiet channel after a carrier before keying (the Quansheng BBS finding)
+ #define APRS_KEYUP_MS		25	// carrier up before the tones (the preamble flags follow)
+-#define APRS_SEND_MAX_MS	6000u	// longer than any tone buffer (4096 symbols = 3.4 s)
++#define APRS_SEND_MAX_MS	15000u	// longer than any tone buffer (1536 bytes = 12288 symbols = 10.24 s at 1200 baud)
+ 
+ static bool aprs_can_start(const radio_sm_t *sm)
+ {
 @@ -7061,8 +7062,25 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		if (now_ms - sm->aprs_ms < APRS_KEYUP_MS) {
  			return;
@@ -2941,6 +4087,66 @@ index a99f43a..1bfec6d 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return (value == 0 || ui_svc_view.dmr.codec) &&
+diff --git a/docs/spec/kiss-tnc.md b/docs/spec/kiss-tnc.md
+index 7b09d0f..c60680f 100644
+--- a/docs/spec/kiss-tnc.md
++++ b/docs/spec/kiss-tnc.md
+@@ -7,17 +7,18 @@ A transparent packet modem: the host sends and receives AX.25 frames through KIS
+ framing, Bell 202 AFSK and PTT/CSMA. AX.25 link-layer state, retransmission, windowing, connected mode, routing,
+ multiple ports and channel selection belong to the host. The TNC has one port and no AX.25 policy.
+ 
+-Code: `core/aprs/kiss.c` (framing), `core/aprs/aprs_host.c` (the host link and KISS commands),
+-`core/aprs/aprs_ax25.c` (the frame queue, HDLC/AFSK jobs and receive), `core/radio/radio_sm.c` (PTT and CSMA),
+-`core/net/kiss_tcp.c` (TCP port 8001). The setting is `Tools > KISS on USB`
+-(`settings_t.net_flags` `SETTINGS_NET_KISS_TNC`); it is not an APRS setting.
++Code: `core/aprs/kiss.c` (framing), `core/aprs/kissq.c` (the variable KISS frame queue),
++`core/aprs/aprs_host.c` (the host link and KISS commands), `core/aprs/aprs_ax25.c` (the frame queue, HDLC/AFSK jobs
++and receive), `core/radio/radio_sm.c` (PTT and CSMA), `core/net/kiss_tcp.c` (TCP port 8001). The setting is
++`Tools > KISS on USB` (`settings_t.net_flags` `SETTINGS_NET_KISS_TNC`); it is not an APRS setting.
+ 
+ ## 1. What it is
+ 
+ - **1200 baud Bell 202 AFSK** (mark 1200 Hz, space 2200 Hz, NRZI) on the current FM channel/VFO.
+ - **Raw AX.25 frames.** DATA frames from the host are the bytes of an AX.25 frame without its FCS. They are
+   HDLC-encoded and sent as they are: any source or destination callsign, any control field, any PID, any payload
+-  that fits `AX25_FRAME_MAX`. The TNC does not parse AX.25.
++  that fits `AX25_TNC_FRAME_MAX` (1097 bytes: a 1024-byte information field with the full ten-address path).
++  The TNC does not parse AX.25, so it imposes no AX.25 window limit.
+ - **Every FCS-valid received frame** goes to the host as KISS DATA, again without interpretation. That includes
+   UI frames with a non-APRS PID, I/S frames, and frames the APRS parser does not understand.
+ - **One KISS port**, port 0. The high nibble of the type byte must be 0; other ports are dropped.
+@@ -55,9 +56,16 @@ The parameters are runtime state, reset to the defaults at power-on. They are no
+ 4. A host frame is not retransmitted by the radio after a failure; KISS has no acknowledgement. The host's AX.25
+    layer owns retries.
+ 
+-One 8-slot pool is shared by transmit and receive, as the link is half duplex: a full mod-8 host window and its
+-received counterpart never need separate buffers. When the pool is full the new frame is dropped and `host_dropped`
+-rises. Received frames are encoded as they leave, so escape expansion never costs a slot.
++While KISS is on, host frames use a variable-length queue (`core/aprs/kissq.c`) in the 10.5 KB DMR/NXDN replay
++workspace (`board.dmr_replay`). The workspace is lent when KISS turns on and cleared/reinitialized when it turns off;
++local voice replay is unavailable while KISS owns it. The queue has two compact logical FIFOs (host-to-RF and
++RF-to-host) sharing one arena with a movable boundary and a 64-byte RX guard. Records are length-prefixed, so the
++limit is bytes rather than a frame count: 9 × 1 KiB frames, 31 × 329-byte frames or a 127-frame window of short
++frames fit whole, and larger byte volumes stream as frames are transmitted. When the queue is full the new frame is
++dropped and `host_dropped` rises. Received frames are encoded as they leave, so escape expansion never costs space.
++The radio's own APRS frames keep the fixed 8-slot pool in main SRAM. KISS over TCP streams one frame through the
++small TCP transmit buffer with backpressure; the USB network serial/UDP path stays limited by the 600-byte IP
++gateway frame.
+ 
+ ## 4. Receive
+ 
+diff --git a/hal/board.h b/hal/board.h
+index a01244f..cc77099 100644
+--- a/hal/board.h
++++ b/hal/board.h
+@@ -116,6 +116,7 @@ typedef struct {
+ 	const hal_audio_t *audio;
+ 	const hal_vocoder_t *vocoder;
+ 	uint8_t *dmr_replay;		// optional volatile AMBE replay buffer, never exposed by the debug link
++	uint16_t dmr_replay_bytes;
+ 	const hal_stream_t *host_port;	// the link to a host computer (MMDVM hotspot, CPS); NULL if none
+ 	// Optional: line i of a board diagnostics page (raw readings for bench checks); false past the last line
+ 	bool (*diag_line)(uint8_t i, char *buf, uint8_t len);
 diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
 index 140ac04..0a3b909 100644
 --- a/hal/hal_afsk.h
@@ -3167,19 +4373,19 @@ index 81016b9..da5aba0 100644
  	.rx_stop = rx_stop,
  	.rx_discontinuity = hrc_fm_rx_discontinuity,
 diff --git a/tests/host/Makefile b/tests/host/Makefile
-index 6ba50a7..acdeaf8 100644
+index 6ba50a7..9d9f423 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
-@@ -280,15 +280,27 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
+@@ -280,15 +280,30 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
  	$(CC) $(CFLAGS) -DHAS_SFR -o $@ $(SFRSRC)
  
  # APRS protocol layers (AX.25, HDLC, AFSK, KISS, formats, NMEA and its satellites, beacon triggers, iGate rules)
 -TESTS   += aprsTest
-+TESTS   += aprsTest il2pTest pskTest fx25Test gfskTest
++TESTS   += aprsTest il2pTest pskTest fx25Test gfskTest kissqTest
  NMEALIB := $(CORE)/position/nmea.c $(CORE)/position/nmea_sky.c
  POSLIB  := $(CORE)/position/position.c $(NMEALIB)
 -APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
-+APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/psk.c $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/gfsk.c $(CORE)/aprs/kiss.c $(CORE)/aprs/aprs_fmt.c \
++APRSLIB := $(CORE)/aprs/ax25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/afsk.c $(CORE)/aprs/psk.c $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/gfsk.c $(CORE)/aprs/kiss.c $(CORE)/aprs/kissq.c $(CORE)/aprs/aprs_fmt.c \
             $(CORE)/aprs/aprs_beacon.c $(CORE)/aprs/aprs_igate.c
  
  aprsTest: aprsTest.c $(APRSLIB) $(NMEALIB) $(wildcard $(CORE)/aprs/*.h)
@@ -3197,9 +4403,262 @@ index 6ba50a7..acdeaf8 100644
 +gfskTest: gfskTest.c $(CORE)/aprs/gfsk.c $(CORE)/aprs/gfsk.h $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
 +	$(CC) $(CFLAGS) -o $@ gfskTest.c $(CORE)/aprs/gfsk.c $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
 +
++kissqTest: kissqTest.c $(CORE)/aprs/kissq.c $(CORE)/aprs/kissq.h
++	$(CC) $(CFLAGS) -o $@ kissqTest.c $(CORE)/aprs/kissq.c
++
  # The MDC-1200 burst encoder (multi-mode derivative, core/mdc) and its tones through the 1200 baud modulator
  TESTS   += mdc1200Test
  mdc1200Test: mdc1200Test.c $(CORE)/mdc/mdc1200.c $(CORE)/mdc/mdc1200.h $(APRSLIB) $(CORE)/aprs/afsk.h
+diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
+index 23d82eb..55d4402 100644
+--- a/tests/host/aprsRadioTest.c
++++ b/tests/host/aprsRadioTest.c
+@@ -47,7 +47,7 @@ static struct {
+ 	uint8_t noise_on_aprs;	// noise reading on 144.390 (low = a carrier)
+ 	uint8_t noise_on_ch;	// ... and on the channel (0: none there, the squelch stays closed)
+ 	// AFSK
+-	uint8_t tones[600];
++	uint8_t tones[2100];
+ 	uint16_t nbits;
+ 	uint16_t space;		// the space tone of the last transmission
+ 	radio_bw_t tx_bw;
+@@ -66,8 +66,11 @@ static unsigned retunes_with_aprs_audio;
+ #endif
+ static uint32_t now;
+ uint32_t hal_millis(void) { return now; }	// ui_svc_aprs.c
+-static char frames[8][AX25_TNC2_MAX];	// what went out, decoded from the tones
++static char frames[160][AX25_TNC2_MAX];	// what went out, decoded from the tones (TNC2, 256-byte APRS frames)
+ static int nframes;
++static uint8_t raw_frame[AX25_TNC_FRAME_MAX + 4];	// the last raw AX.25 frame decoded from the tones
++static size_t raw_len;
++static int raw_frames;
+ 
+ static void r_init(void) {}
+ static void r_set_mode(radio_mode_t m) { (void)m; }
+@@ -134,8 +137,15 @@ static void decode_tones(void)
+ 	hdlc_dec_init(&d);
+ 	for (uint32_t i = 0; i < hw.nbits; i++) {
+ 		size_t n = hdlc_dec_bit(&d, hdlc_tone_bit(hw.tones, i));
++		if (n != 0) {
++			raw_frames++;
++			if (n <= sizeof raw_frame) {
++				memcpy(raw_frame, d.buf, n);
++				raw_len = n;
++			}
++		}
+ 		ax25_frame_t f;
+-		if (n != 0 && nframes < 8 && ax25_decode(d.buf, n, &f)) {
++		if (n != 0 && nframes < 160 && ax25_decode(d.buf, n, &f)) {
+ 			ax25_to_tnc2(&f, frames[nframes++], AX25_TNC2_MAX);
+ 		}
+ 	}
+@@ -248,6 +258,7 @@ static const char *const power_names[] = { "L", "H" };
+ 
+ // A module that is always there and always on (hal_gps_t with no hooks)
+ static const hal_gps_t fake_gps = { 0 };
++static uint8_t fake_replay[10500];
+ 
+ const board_t board = {
+ 	.name = "fake",
+@@ -263,6 +274,8 @@ const board_t board = {
+ 	.battery_low_mv = 6400,
+ 	.battery_critical_mv = 6000,
+ 	.afsk = &fake_afsk,
++	.dmr_replay = fake_replay,
++	.dmr_replay_bytes = sizeof fake_replay,
+ 	.audio = &fake_audio,
+ 	.audio_tap = &fake_tap,
+ 	.bcast = &fake_bcast,
+@@ -398,6 +411,8 @@ static void reset(void)
+ #endif
+ 	hw.noise_on_aprs = 120;
+ 	nframes = 0;
++	raw_frames = 0;
++	raw_len = 0;
+ 	memset(frames, 0, sizeof(frames));
+ 	now = 1000;
+ 	memset(&chan, 0, sizeof(chan));
+@@ -483,6 +498,48 @@ static void rx_line(const char *tnc2)
+ 	aprs_rx_frame(buf, n, now);
+ }
+ 
++static size_t build_large_frame(uint8_t control, uint8_t pid, const uint8_t *info, size_t info_len, uint8_t *out)
++{
++	ax25_frame_t f;
++	memset(&f, 0, sizeof(f));
++	CHECK(ax25_addr_parse("Q9RAW", 5, &f.dst));
++	CHECK(ax25_addr_parse("Q9TNC", 5, &f.src));
++	f.dst.h = true;
++	f.control = control;
++	f.pid = pid;
++	f.info_len = 0;
++	uint8_t hdr[AX25_FRAME_MAX];
++	size_t h = ax25_encode(&f, hdr, sizeof hdr);
++	CHECK(h != 0);
++	memcpy(out, hdr, h);
++	memcpy(out + h, info, info_len);
++	return h + info_len;
++}
++
++static bool host_out_matches_raw(const uint8_t *frame, size_t len)
++{
++	static kiss_dec_t kd;
++	kiss_dec_init(&kd);
++	uint8_t out[64];
++	bool got = false;
++	for (;;) {
++		size_t n = aprs_host_output(out, sizeof out);
++		if (n == 0) {
++			break;
++		}
++		for (size_t i = 0; i < n; i++) {
++			size_t m = kiss_dec_byte(&kd, out[i]);
++			if (m != 0) {
++				got = true;
++				if (m != len + 1u || kd.buf[0] != KISS_CMD_DATA || memcmp(kd.buf + 1u, frame, len) != 0) {
++					return false;
++				}
++			}
++		}
++	}
++	return got;
++}
++
+ // One raw AX.25 frame into the receive path, without the APRS UI / no-layer-3 filter
+ static void rx_frame_raw(uint8_t control, uint8_t pid, const char *info)
+ {
+@@ -1054,6 +1111,122 @@ static void test_host_kiss_nmea(void)
+ 	CHECK(!host_out_has("GQ1TST-7>APZRDF,TCPIP*:!/"));
+ }
+ 
++static void test_kiss_variable_queue(void)
++{
++	reset();
++	aprs_set_test_call("Q1TST");
++	aprs_cfg_t c;
++	aprs_get_cfg(&c);
++	c.kiss = true;
++	aprs_set_cfg(&c, now);
++	run(100);
++
++	// A 127-frame host window streams through the variable queue, in order.
++	nframes = 0;
++	static uint8_t kissbuf[2 * AX25_TNC_FRAME_MAX + 8];
++	for (int i = 0; i < 127; i++) {
++		char line[40], info_line[24];
++		snprintf(info_line, sizeof info_line, ">W%03d", i);
++		snprintf(line, sizeof line, "Q1TST>APRS:%s", info_line);
++		ax25_frame_t f;
++		CHECK(ax25_from_tnc2(line, strlen(line), &f));
++		f.dst.h = true;
++		uint8_t frame[AX25_FRAME_MAX];
++		size_t n = ax25_encode(&f, frame, sizeof frame);
++		CHECK(n != 0);
++		size_t k = kiss_encode(KISS_CMD_DATA, frame, n, kissbuf, sizeof kissbuf);
++		CHECK(k != 0);
++		aprs_host_feed(kissbuf, k, now);
++	}
++	for (int t = 0; t < 30000 && nframes < 127; t += RADIO_POLL_MS) {
++		run(RADIO_POLL_MS);
++	}
++	CHECK(nframes == 127);
++	for (int i = 0; i < 127 && i < nframes; i++) {
++		char want[40];
++		snprintf(want, sizeof want, "Q1TST>APRS:>W%03d", i);
++		CHECK(strcmp(frames[i], want) == 0);
++	}
++	wait_idle();
++
++	// A 1 KiB information frame goes out through KISS, HDLC and the AFSK path.
++	uint8_t big_info[1024], big[AX25_TNC_FRAME_MAX + 4];
++	for (size_t i = 0; i < sizeof big_info; i++) {
++		big_info[i] = (uint8_t)(i * 37u + 11u);
++	}
++	size_t big_len = build_large_frame(AX25_CONTROL_UI, AX25_PID_NONE, big_info, sizeof big_info, big);
++	CHECK(big_len == 14u + 2u + 1024u);
++	size_t k = kiss_encode(KISS_CMD_DATA, big, big_len, kissbuf, sizeof kissbuf);
++	CHECK(k != 0);
++	raw_frames = 0;
++	raw_len = 0;
++	int starts = hw.starts;
++	aprs_host_feed(kissbuf, k, now);
++	CHECK(wait_start(starts + 1, 5000));
++	wait_idle();
++	CHECK(raw_frames == 1 && raw_len == big_len && memcmp(raw_frame, big, big_len) == 0);
++
++	// A 1 KiB frame from the air reaches the host unchanged.
++	aprs_rx_frame(big, big_len, now);
++	CHECK(host_out_matches_raw(big, big_len));
++
++	// A 127-frame receive burst is emitted in order.
++	host_out_has("");	// drain
++	static uint8_t rx_expect[127][64];
++	static uint16_t rx_len[127];
++	for (int i = 0; i < 127; i++) {
++		char line[40];
++		snprintf(line, sizeof line, "Q1TST>APRS:>R%03d", i);
++		ax25_frame_t f;
++		CHECK(ax25_from_tnc2(line, strlen(line), &f));
++		f.dst.h = true;
++		rx_len[i] = (uint16_t)ax25_encode(&f, rx_expect[i], sizeof rx_expect[i]);
++		CHECK(rx_len[i] != 0);
++		aprs_rx_frame(rx_expect[i], rx_len[i], now);
++	}
++	static kiss_dec_t kd;
++	kiss_dec_init(&kd);
++	int got = 0;
++	uint8_t out[64];
++	for (;;) {
++		size_t n = aprs_host_output(out, sizeof out);
++		if (n == 0) {
++			break;
++		}
++		for (size_t j = 0; j < n; j++) {
++			size_t m = kiss_dec_byte(&kd, out[j]);
++			if (m != 0 && got < 127) {
++				CHECK(m == rx_len[got] + 1u && kd.buf[0] == KISS_CMD_DATA &&
++				      memcmp(kd.buf + 1u, rx_expect[got], rx_len[got]) == 0);
++				got++;
++			}
++		}
++	}
++	CHECK(got == 127);
++}
++
++static void test_kiss_queue_capacity(void)
++{
++	reset();
++	aprs_set_test_call("Q1TST");
++	aprs_cfg_t c;
++	aprs_get_cfg(&c);
++	c.kiss = true;
++	aprs_set_cfg(&c, now);
++	run(100);
++	uint8_t big[AX25_TNC_FRAME_MAX];
++	memset(big, 0xA5, sizeof big);
++	for (int i = 0; i < 9; i++) {
++		CHECK(aprs_host_frame(big, sizeof big, now));
++	}
++	aprs_view_t v;
++	aprs_get_view(&v);
++	uint32_t dropped = v.host_dropped;
++	CHECK(!aprs_host_frame(big, sizeof big, now));
++	aprs_get_view(&v);
++	CHECK(v.host_dropped == dropped + 1u);
++}
++
+ // The last try's ack wait ends while the frequency is blocked: the message is over, not pending forever
+ static void test_message_ends_blocked(void)
+ {
+@@ -2700,6 +2873,8 @@ int main(void)
+ 	test_tx_power();
+ 	test_tx_power_own();
+ 	test_host_kiss_nmea();
++	test_kiss_variable_queue();
++	test_kiss_queue_capacity();
+ 	test_messages();
+ 	test_message_ends_blocked();
+ 	test_third_party_messages();
 diff --git a/tests/host/fx25Test.c b/tests/host/fx25Test.c
 new file mode 100644
 index 0000000..7f05693
@@ -3980,6 +5439,197 @@ index 0000000..dcad38b
 +	    psk_loop("IL2P over 2400 QPSK", 1) || psk_loop("IL2P over 4800 8PSK", 2) ||
 +	    psk_loop("IL2P over 2400 QPSK-A", 3))
 +		return 1;
++	return 0;
++}
+diff --git a/tests/host/kissqTest.c b/tests/host/kissqTest.c
+new file mode 100644
+index 0000000..134896e
+--- /dev/null
++++ b/tests/host/kissqTest.c
+@@ -0,0 +1,185 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// Variable-length KISS queue unit tests (core/aprs/kissq.c): FIFO order, compaction, the shared movable boundary,
++// the RX guard and the exact capacity of an arena the size of the DM-32UV replay workspace.
++#include <stdio.h>
++#include <string.h>
++#include "aprs/kissq.h"
++
++static int failures, checks;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++#define ARENA_BYTES 10500u
++static uint8_t arena[ARENA_BYTES];
++
++static void fill(uint8_t *p, uint16_t n, uint8_t seed)
++{
++	for (uint16_t i = 0; i < n; i++) {
++		p[i] = (uint8_t)(seed + i * 13u);
++	}
++}
++
++static bool payload_is(const uint8_t *p, uint16_t n, uint8_t seed)
++{
++	if (p == NULL) {
++		return false;
++	}
++	for (uint16_t i = 0; i < n; i++) {
++		if (p[i] != (uint8_t)(seed + i * 13u)) {
++			return false;
++		}
++	}
++	return true;
++}
++
++static void test_order_and_sizes(void)
++{
++	kissq_t q;
++	uint8_t buf[1100];
++	static const uint16_t sizes[] = { 15, 80, 329, 1024, 1097, 1, 64 };
++
++	kissq_init(&q, arena, ARENA_BYTES);
++	for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
++		fill(buf, sizes[i], (uint8_t)(0x10 + i));
++		CHECK(kissq_tx_push(&q, buf, sizes[i]));
++	}
++	CHECK(kissq_tx_count(&q) == sizeof sizes / sizeof sizes[0]);
++	for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) {
++		uint16_t n = 0;
++		const uint8_t *p = kissq_tx_peek(&q, i, &n);
++		CHECK(n == sizes[i]);
++		CHECK(payload_is(p, n, (uint8_t)(0x10 + i)));
++	}
++	uint16_t n = 0;
++	CHECK(kissq_tx_peek(&q, sizeof sizes / sizeof sizes[0], &n) == NULL);
++	CHECK(!kissq_tx_push(&q, buf, 0));
++	kissq_tx_pop(&q, 3);
++	CHECK(kissq_tx_count(&q) == sizeof sizes / sizeof sizes[0] - 3);
++	const uint8_t *p = kissq_tx_peek(&q, 0, &n);
++	CHECK(n == 1024 && payload_is(p, n, 0x13));
++	kissq_tx_pop(&q, 100);
++	CHECK(kissq_tx_count(&q) == 0 && kissq_tx_bytes(&q) == 0);
++}
++
++static void test_compaction_and_wrap(void)
++{
++	kissq_t q;
++	uint8_t buf[329];
++
++	kissq_init(&q, arena, ARENA_BYTES);
++	// Repeatedly send and drain batches so compaction runs as the head advances.
++	for (uint16_t round = 0; round < 20; round++) {
++		for (uint16_t i = 0; i < 20; i++) {
++			fill(buf, (uint16_t)(40u + (i % 7u) * 23u), (uint8_t)(round + i));
++			CHECK(kissq_tx_push(&q, buf, (uint16_t)(40u + (i % 7u) * 23u)));
++		}
++		for (uint16_t i = 0; i < 20; i++) {
++			uint16_t n = 0;
++			const uint8_t *p = kissq_tx_peek(&q, 0, &n);
++			uint16_t want = (uint16_t)(40u + (i % 7u) * 23u);
++			CHECK(n == want && payload_is(p, n, (uint8_t)(round + i)));
++			kissq_tx_pop(&q, 1);
++		}
++		CHECK(kissq_tx_count(&q) == 0);
++	}
++}
++
++static void test_tx_capacity(void)
++{
++	kissq_t q;
++	uint8_t buf[1100];
++
++	// 9 x 1 KiB information frames (1097-byte AX.25 payloads) fit; the 10th does not.
++	kissq_init(&q, arena, ARENA_BYTES);
++	for (uint16_t i = 0; i < 9; i++) {
++		fill(buf, 1097, (uint8_t)i);
++		CHECK(kissq_tx_push(&q, buf, 1097));
++	}
++	fill(buf, 1097, 99);
++	CHECK(!kissq_tx_push(&q, buf, 1097));
++	CHECK(kissq_tx_count(&q) == 9);
++	// The RX guard still takes a small control frame.
++	uint8_t rr[16];
++	fill(rr, 16, 7);
++	CHECK(kissq_rx_push_kiss(&q, 0, rr, 16));
++	uint16_t n = 0;
++	const uint8_t *rp = kissq_rx_peek(&q, 0, &n);
++	CHECK(n == 17 && rp != NULL && rp[0] == 0 && payload_is(rp + 1, 16, 7));
++
++	// 31 spec-max frames (329 bytes) fit; the 32nd does not.
++	kissq_init(&q, arena, ARENA_BYTES);
++	for (uint16_t i = 0; i < 31; i++) {
++		fill(buf, 329, (uint8_t)i);
++		CHECK(kissq_tx_push(&q, buf, 329));
++	}
++	fill(buf, 329, 99);
++	CHECK(!kissq_tx_push(&q, buf, 329));
++	CHECK(kissq_tx_count(&q) == 31);
++
++	// 127 two-address 64-byte-information frames (80-byte AX.25 payloads) fit; the 128th does not.
++	kissq_init(&q, arena, ARENA_BYTES);
++	for (uint16_t i = 0; i < 127; i++) {
++		fill(buf, 80, (uint8_t)i);
++		CHECK(kissq_tx_push(&q, buf, 80));
++	}
++	fill(buf, 80, 99);
++	CHECK(!kissq_tx_push(&q, buf, 80));
++	CHECK(kissq_tx_count(&q) == 127);
++}
++
++static void test_boundary_both_ways(void)
++{
++	kissq_t q;
++	uint8_t tx[329], rx[100];
++
++	kissq_init(&q, arena, ARENA_BYTES);
++	// Fill RX first, then push TX: TX grows by moving the boundary and the live RX records.
++	for (uint16_t i = 0; i < 5; i++) {
++		fill(rx, 90, (uint8_t)i);
++		CHECK(kissq_rx_push_kiss(&q, 0, rx, 90));
++	}
++	for (uint16_t i = 0; i < 20; i++) {
++		fill(tx, 329, (uint8_t)(0x40 + i));
++		CHECK(kissq_tx_push(&q, tx, 329));
++	}
++	for (uint16_t i = 0; i < 5; i++) {
++		uint16_t n = 0;
++		const uint8_t *p = kissq_rx_peek(&q, i, &n);
++		CHECK(n == 91 && p != NULL && p[0] == 0);
++		CHECK(payload_is(p + 1, 90, (uint8_t)i));
++	}
++	for (uint16_t i = 0; i < 20; i++) {
++		uint16_t n = 0;
++		const uint8_t *p = kissq_tx_peek(&q, i, &n);
++		CHECK(n == 329 && payload_is(p, n, (uint8_t)(0x40 + i)));
++	}
++	// Drain TX, then push much more RX: RX takes the space back.
++	kissq_tx_pop(&q, 20);
++	CHECK(kissq_tx_count(&q) == 0);
++	for (uint16_t i = 0; i < 100; i++) {
++		fill(rx, 90, (uint8_t)(0x80 + (i & 0x3F)));
++		CHECK(kissq_rx_push_kiss(&q, 0, rx, 90));
++	}
++	CHECK(kissq_rx_count(&q) == 105);
++	for (uint16_t i = 0; i < 105; i++) {
++		uint16_t n = 0;
++		const uint8_t *p = kissq_rx_peek(&q, i, &n);
++		CHECK(n == 91 && p != NULL);
++		uint8_t seed = i < 5 ? (uint8_t)i : (uint8_t)(0x80 + ((i - 5) & 0x3F));
++		CHECK(payload_is(p + 1, 90, seed));
++	}
++}
++
++int main(void)
++{
++	test_order_and_sizes();
++	test_compaction_and_wrap();
++	test_tx_capacity();
++	test_boundary_both_ways();
++	if (failures != 0) {
++		printf("kissqTest: %d failures in %d checks\n", failures, checks);
++		return 1;
++	}
++	printf("PASS kissqTest (%d checks)\n", checks);
 +	return 0;
 +}
 diff --git a/tests/host/pskTest.c b/tests/host/pskTest.c

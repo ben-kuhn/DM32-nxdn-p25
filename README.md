@@ -260,7 +260,9 @@ validation on the DM-32UV is still pending.**
 
 FX.25 is kept for Dire Wolf compatibility. It is a single RS block, so a full
 256-byte-information AX.25 frame does not fit; the radio falls back to plain
-AX.25, as Dire Wolf does. IL2P is the better choice for large frames.
+AX.25, as Dire Wolf does. Plain AX.25 carries information fields up to 1024
+bytes; IL2P's payload limit is 1023 bytes, so use **FEC Off** for the largest
+frames.
 
 The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
 through KISS. The defaults are fine for a first test.
@@ -300,6 +302,8 @@ network.
   8PSK (V.27) or GFSK (RUH-4800), with speed, modulation and FEC chosen
   separately.
 - Optional FX.25, IL2P or IL2P+CRC framing with Reed–Solomon error correction.
+- A variable-length KISS queue supports 1024-byte information fields and
+  streams any AX.25 v2.2 window the host paces through it.
 - The HDLC decoder accepts 17-byte supervisory frames (`RR`, `REJ`, `UA`), so
   connected-mode transfers no longer stall at the first ACK.
 - After a KISS transmission the receiver is restored directly, so the radio
@@ -311,19 +315,26 @@ network.
 
 The radio is still a transparent modem: your computer's AX.25 stack runs
 v2.2. SABME, XID, SREJ, FRMR and modulo-128 control fields pass through
-untouched. The frame buffers hold the longest v2.2 I-frame (a 256-byte
-information field, 329 bytes on the air).
+untouched. The transparent TNC accepts AX.25 frames up to 1097 bytes without
+FCS (a 1024-byte information field with the full ten-address path); APRS and
+the radio's own beacons stay at the standard 256-byte limit.
 
-The KISS transmit/receive pool holds eight frames. Set your host's MAXFRAME
-(or EMAXFRAME) to 8 or less; the radio does not negotiate XID itself, so a
-larger window can overrun the pool. The 1200 baud tone buffer also assumes
-the default KISS TXDELAY/TXTAIL; a very long tail plus a maximum frame may not
-fit in one transmission.
+While Tools > KISS is on, host frames use a variable-length queue in the
+10.5 KB DMR/NXDN replay workspace. There is **no frame-count window limit**:
+anything that fits is buffered whole (for example 9 × 1 KiB frames, 31 ×
+329-byte frames, or a 127-frame window of short frames), and larger byte
+volumes stream through the queue as frames are transmitted. KISS has no flow
+control, so a host that writes a whole maximum-size window faster than the
+radio can send it can still overrun the queue; drops are counted. Use a
+smaller MAXFRAME/PACLEN or pace the host for those windows. KISS over TCP
+streams large frames with TCP backpressure; the USB network serial/UDP path
+remains limited by its 600-byte frames. Local DMR/NXDN voice replay is
+unavailable while KISS is on and is reset when KISS is turned off.
 
 FX.25 uses one Reed-Solomon block, so a frame larger than about 239 bytes
 after bit stuffing does not fit. The radio then falls back to plain AX.25 for
-that frame, as Direwolf does; use FEC off, IL2P or IL2P+CRC if your v2.2 host
-needs the full 256-byte information field with error correction.
+that frame, as Direwolf does. IL2P's payload limit is 1023 bytes; use FEC
+Off if you need the full 1024-byte information field.
 ## Troubleshooting
 
 **The flasher does not see the radio.**
