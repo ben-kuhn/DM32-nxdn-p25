@@ -4373,10 +4373,10 @@ index 81016b9..da5aba0 100644
  	.rx_stop = rx_stop,
  	.rx_discontinuity = hrc_fm_rx_discontinuity,
 diff --git a/tests/host/Makefile b/tests/host/Makefile
-index 6ba50a7..9d9f423 100644
+index 6ba50a7..7d9f9d0 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
-@@ -280,15 +280,30 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
+@@ -280,15 +280,39 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
  	$(CC) $(CFLAGS) -DHAS_SFR -o $@ $(SFRSRC)
  
  # APRS protocol layers (AX.25, HDLC, AFSK, KISS, formats, NMEA and its satellites, beacon triggers, iGate rules)
@@ -4406,9 +4406,39 @@ index 6ba50a7..9d9f423 100644
 +kissqTest: kissqTest.c $(CORE)/aprs/kissq.c $(CORE)/aprs/kissq.h
 +	$(CC) $(CFLAGS) -o $@ kissqTest.c $(CORE)/aprs/kissq.c
 +
++run: run-kiss-modems
++run-kiss-modems: il2pTest pskTest fx25Test gfskTest kissqTest
++	./il2pTest
++	./pskTest
++	./fx25Test
++	./gfskTest
++	./kissqTest
++.PHONY: run-kiss-modems
++
  # The MDC-1200 burst encoder (multi-mode derivative, core/mdc) and its tones through the 1200 baud modulator
  TESTS   += mdc1200Test
  mdc1200Test: mdc1200Test.c $(CORE)/mdc/mdc1200.c $(CORE)/mdc/mdc1200.h $(APRSLIB) $(CORE)/aprs/afsk.h
+@@ -2006,9 +2030,19 @@ TESTS   += tcpTest
+ tcpTest: tcpTest.c $(CORE)/net/tcp.c $(CORE)/net/tcp.h
+ 	$(CC) $(CFLAGS) -Wshadow -o $@ tcpTest.c $(CORE)/net/tcp.c
+ 
++# KISS over TCP's streaming sender: a maximum frame through a fake connection whose transmit space is tiny
++TESTS   += kissTcpTest
++
++KISSTCP := kissTcpTest.c $(CORE)/net/kiss_tcp.c $(CORE)/aprs/kiss.c
++
++kissTcpTest: $(KISSTCP) $(wildcard $(CORE)/net/*.h) $(CORE)/aprs/kiss.h $(CORE)/aprs/aprs_host.h
++	$(CC) $(CFLAGS) -I$(ROOT)/hal -Wshadow -DCONFIG_NET_KISS=1 -DCONFIG_NET_TCP=1 \
++		-DCONFIG_DMR_IP_GATEWAY=1 -DCONFIG_APRS_AFSK=1 -o $@ $(KISSTCP)
++
+ run: run-tcp
+-run-tcp: tcpTest
++run-tcp: tcpTest kissTcpTest
+ 	./tcpTest
++	./kissTcpTest
+ ifneq ($(TSHARK),)
+ 	@"$(TSHARK)" -r tcpTest.pcap -o ip.check_checksum:TRUE -o tcp.check_checksum:TRUE -T fields -e _ws.malformed -e _ws.expert.message 2>&1 \
+ 		| grep -i -E "malformed|bad checksum|checksum.*incorrect" > tcpTest.expert || true
 diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
 index 23d82eb..55d4402 100644
 --- a/tests/host/aprsRadioTest.c
@@ -5441,6 +5471,310 @@ index 0000000..dcad38b
 +		return 1;
 +	return 0;
 +}
+diff --git a/tests/host/kissTcpTest.c b/tests/host/kissTcpTest.c
+new file mode 100644
+index 0000000..4b652d4
+--- /dev/null
++++ b/tests/host/kissTcpTest.c
+@@ -0,0 +1,298 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The RadioFoundry Authors
++// KISS over TCP's sender (core/net/kiss_tcp.c) against a fake TCP connection: a maximum KISS frame is copied into
++// the service's pending buffer once and then streamed through whatever space tcp_write() has, so a frame larger than
++// the TCP transmit buffer is not dropped or split into partial KISS frames. The real TCP stack is tcpTest's and the
++// whole service set is netSvcTest; this test pins the streaming state machine itself.
++#include <stdarg.h>
++#include <stdio.h>
++#include <string.h>
++#include "config.h"
++#if CONFIG_NET_KISS
++#include "aprs/aprs.h"
++#include "aprs/aprs_host.h"
++#include "aprs/kiss.h"
++#include "debuglink/dl_fmt.h"
++#include "hal_time.h"
++#include "net/net.h"
++#include "net/net_svc.h"
++#include "net/tcp.h"
++
++static int failures, checks;
++#define CHECK(c) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
++
++// ---- the fake TCP connection ----
++static tcp_app_t app;
++static int current = -1;
++static int space_left;
++static int listen_port;
++static int aborts, closes;
++static uint8_t wire[8192];
++static size_t wire_len;
++
++bool tcp_listen(uint16_t port, const tcp_app_t *a)
++{
++	listen_port = (int)port;
++	app = *a;
++	return true;
++}
++
++int tcp_space(int c)
++{
++	return c == current ? space_left : 0;
++}
++
++int tcp_write(int c, const void *data, int len)
++{
++	if (c != current || len <= 0 || space_left <= 0 || wire_len + (size_t)len > sizeof wire) {
++		return 0;
++	}
++	if (len > space_left) {
++		len = space_left;
++	}
++	memcpy(wire + wire_len, data, (size_t)len);
++	wire_len += (size_t)len;
++	space_left -= len;
++	return len;
++}
++
++void tcp_close(int c)
++{
++	if (c == current) {
++		closes++;
++	}
++}
++
++void tcp_abort(int c)
++{
++	(void)c;
++	aborts++;
++}
++
++void tcp_abort_all(void) { }
++
++// ---- the APRS engine and the clock ----
++static bool host_enabled;
++static uint8_t host_frame[KISS_FRAME_MAX];
++static size_t host_frame_len;
++static int host_frames;
++static int resets;
++static uint32_t now_ms = 1000;
++
++bool aprs_host_enabled(void)
++{
++	return host_enabled;
++}
++
++void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t t)
++{
++	(void)t;
++	if (n <= sizeof host_frame) {
++		memcpy(host_frame, f, n);
++		host_frame_len = n;
++		host_frames++;
++	}
++}
++
++void net_tnc_reset(void)
++{
++	resets++;
++}
++
++uint32_t hal_millis(void)
++{
++	return now_ms;
++}
++
++// ---- the debug-link text sink: kiss_tcp_view() is part of the test ----
++static char view_buf[512];
++
++void dl_text(dl_text_t *t, const char *fmt, ...)
++{
++	va_list ap;
++	va_start(ap, fmt);
++	if (t->len < t->cap) {
++		int n = vsnprintf(t->buf + t->len, t->cap - t->len, fmt, ap);
++		if (n > 0) {
++			size_t add = (size_t)n;
++			if (add > t->cap - t->len - 1u) {
++				add = t->cap - t->len - 1u;
++			}
++			t->len += add;
++		}
++	}
++	va_end(ap);
++}
++
++static bool view_has(const char *key, const char *value)
++{
++	char want[64];
++	snprintf(want, sizeof want, "%s=%s\n", key, value);
++	return strstr(view_buf, want) != NULL;
++}
++
++static void open_client(int c)
++{
++	app.opened(c);
++	current = c;
++}
++
++static size_t drain_wire(kiss_dec_t *d, uint8_t *out, size_t max)
++{
++	kiss_dec_init(d);
++	size_t got = 0;
++	for (size_t i = 0; i < wire_len; i++) {
++		size_t n = kiss_dec_byte(d, wire[i]);
++		if (n != 0) {
++			got = n;
++			if (n <= max) {
++				memcpy(out, d->buf, n);
++			}
++		}
++	}
++	return got;
++}
++
++static void test_start_and_input(void)
++{
++	host_enabled = false;
++	current = -1;
++	space_left = 0;
++	wire_len = 0;
++	kiss_tcp_start();
++	CHECK(listen_port == NET_KISS_PORT);
++	CHECK(!kiss_tcp_active() && !kiss_tcp_room(1));
++
++	host_enabled = true;
++	CHECK(!kiss_tcp_active());		// no client yet
++	open_client(1);
++	CHECK(kiss_tcp_active());
++	space_left = 10;
++	CHECK(!kiss_tcp_room(11) && kiss_tcp_room(10));
++
++	// Input: a KISS frame split across TCP segments, and only the current client's bytes count
++	static const uint8_t payload[] = { 'A', KISS_FEND, 'B', KISS_FESC, 'C' };
++	uint8_t encoded[16];
++	size_t n = kiss_encode(KISS_CMD_DATA, payload, sizeof payload, encoded, sizeof encoded);
++	CHECK(n != 0);
++	host_frames = 0;
++	app.recv(99, encoded, (int)n);
++	CHECK(host_frames == 0);
++	app.recv(1, encoded, (int)(n / 2u));
++	app.recv(1, encoded + n / 2u, (int)(n - n / 2u));
++	CHECK(host_frames == 1 && host_frame_len == 1u + sizeof payload);
++	CHECK(host_frame[0] == KISS_CMD_DATA && memcmp(host_frame + 1, payload, sizeof payload) == 0);
++}
++
++static void test_stream_maximum_frame(void)
++{
++	// The largest KISS frame, with bytes that must be escaped on the wire
++	static uint8_t frame[KISS_FRAME_MAX];
++	frame[0] = KISS_CMD_DATA;
++	for (size_t i = 1; i < sizeof frame; i++) {
++		frame[i] = (uint8_t)(i % 191u + 1u);	// never FEND or FESC: the two below are the only escapes
++	}
++	frame[10] = KISS_FEND;
++	frame[20] = KISS_FESC;
++
++	wire_len = 0;
++	space_left = 7;
++	kiss_tcp_frame(frame, sizeof frame);
++	CHECK(kiss_tcp_busy());
++	CHECK(wire_len == 7);
++	CHECK(!kiss_tcp_room(1));
++
++	// No TCP space: the pending frame waits, and a second frame is refused rather than overwriting it
++	space_left = 0;
++	kiss_tcp_poll();
++	CHECK(kiss_tcp_busy() && wire_len == 7);
++	static const uint8_t second[] = { KISS_CMD_DATA, 'x' };
++	kiss_tcp_frame(second, sizeof second);
++	CHECK(kiss_tcp_busy());
++
++	// A little space at a time: the whole first frame arrives, KISS framing intact
++	int rounds = 0;
++	while (kiss_tcp_busy() && rounds++ < 1000) {
++		space_left = 13;
++		kiss_tcp_poll();
++	}
++	CHECK(!kiss_tcp_busy());
++	CHECK(wire_len == sizeof frame + 4u);	// two escaped bytes, and the FENDs at both ends
++
++	kiss_dec_t d;
++	static uint8_t decoded[KISS_FRAME_MAX];
++	size_t decoded_len = drain_wire(&d, decoded, sizeof decoded);
++	CHECK(d.frames == 1 && !d.overflow && decoded_len == sizeof frame);
++	CHECK(memcmp(decoded, frame, sizeof frame) == 0);
++
++	// The refused second frame is counted, not silently lost
++	dl_text_t view = { .buf = view_buf, .cap = sizeof view_buf, .len = 0 };
++	kiss_tcp_view(&view);
++	CHECK(view_has("kiss.client", "1"));
++	CHECK(view_has("kiss.frames_out", "1"));
++	CHECK(view_has("kiss.dropped", "1"));
++}
++
++static void test_replacement_and_close(void)
++{
++	int resets_before = resets;
++	int aborts_before = aborts;
++	open_client(2);
++	CHECK(aborts == aborts_before + 1);	// the new client replaces the old one
++	CHECK(resets > resets_before);
++	CHECK(kiss_tcp_active());
++	space_left = 100;
++	CHECK(kiss_tcp_room(2));
++
++	host_frames = 0;
++	static const uint8_t one[] = { 'z' };
++	uint8_t encoded[8];
++	size_t n = kiss_encode(KISS_CMD_DATA, one, sizeof one, encoded, sizeof encoded);
++	app.recv(1, encoded, (int)n);		// the replaced connection is ignored
++	CHECK(host_frames == 0);
++
++	int closes_before = closes;
++	app.peer_closed(2);
++	CHECK(closes == closes_before + 1 && !kiss_tcp_active());
++	CHECK(resets > resets_before);
++
++	// A frame after the client is gone is refused and counted
++	kiss_tcp_frame(encoded, n);
++	dl_text_t view = { .buf = view_buf, .cap = sizeof view_buf, .len = 0 };
++	kiss_tcp_view(&view);
++	CHECK(view_has("kiss.client", "0"));
++	CHECK(view_has("kiss.dropped", "2"));	// the busy frame earlier, and this one with no client
++
++	// A client that vanishes while a frame is pending clears the partial output
++	open_client(3);
++	wire_len = 0;
++	space_left = 0;
++	kiss_tcp_frame(encoded, n);
++	CHECK(kiss_tcp_busy() && wire_len == 0);
++	app.closed(3, true);
++	CHECK(!kiss_tcp_busy());
++	space_left = 100;
++	kiss_tcp_poll();
++	CHECK(wire_len == 0);
++}
++
++int main(void)
++{
++	test_start_and_input();
++	test_stream_maximum_frame();
++	test_replacement_and_close();
++	if (failures != 0) {
++		printf("# kissTcpTest: %d failures in %d checks\n", failures, checks);
++		return 1;
++	}
++	printf("# kissTcpTest: %d checks, PASSED\n", checks);
++	return 0;
++}
++
++#else
++int main(void)
++{
++	printf("# kissTcpTest: CONFIG_NET_KISS is off, PASSED\n");
++	return 0;
++}
++#endif
 diff --git a/tests/host/kissqTest.c b/tests/host/kissqTest.c
 new file mode 100644
 index 0000000..134896e
