@@ -28,7 +28,7 @@ SIGNAL_MODULES = {'monitor-scan': 'MONITOR_SCAN', 'cw': 'CW'}
 OPTIONAL_MODULES = {
 	'aprs': 'APRS', 'dstar': 'DSTAR', 'm17': 'M17', 'mdc1200': 'MDC1200',
 	'nxdn': 'NXDN', 'p25': 'P25', 'rssi-graph': 'RSSI_GRAPH', 'ysf': 'YSF',
-	**SIGNAL_MODULES,
+	**SIGNAL_MODULES, 'satellite': 'SATELLITE_TLE',
 }
 EXPERIMENTAL_MODULES = {'monitor-scan': 'MONITOR_SCAN', 'cw': 'CW', 'satellite': 'SATELLITE_TLE'}
 # UI catalogs that have a CONFIG_LANG_<CODE> switch. English is always built in and needs no switch.
@@ -197,7 +197,7 @@ def out(*args, cwd=None):
 	return subprocess.check_output([str(a) for a in args], cwd=cwd, text=True).strip()
 
 
-def prepare(tree, dstar=False):
+def prepare(tree, dstar=False, data_rx=False):
 	if not (tree / '.git').exists():
 		tree.mkdir(parents=True, exist_ok=True)
 		if any(tree.iterdir()):
@@ -280,6 +280,8 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'aprs-scope-waterfall.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'gps-list-mixed-rx.patch', cwd=tree)
 	shutil.copyfile(ROOT / 'experimental/sonde/imet.h', tree / 'core/aprs/imet.h')
+	if data_rx:
+		shutil.copyfile(ROOT / 'experimental/data-rx/data_rx.h', tree / 'core/radio/data_rx.h')
 	run('git', 'apply', '--binary', PATCH_DIR / 'imet-sonde-rx.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'issue127-131-139-dmr.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'issue125-pin-migration.patch', cwd=tree)
@@ -455,6 +457,8 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'fd6818-dcs-copy.patch', cwd=tree)
 	# Home names the last P25 and NXDN call, a scan says SCAN not DMon (#363); the channel editor offers dPMR (#362)
 	run('git', 'apply', '--binary', PATCH_DIR / 'ui-air-last-heard-scan-word-dpmr.patch', cwd=tree)
+	# APRS AFSK twist: a board's 1200 Hz tone gain over 2200 Hz; the DM-32 sent 2200 Hz 3.5 dB louder (measured off air)
+	run('git', 'apply', '--binary', PATCH_DIR / 'afsk-twist.patch', cwd=tree)
 	if dstar:
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-tx-gmsk.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'dstar-rfb-interop.patch', cwd=tree)
@@ -465,8 +469,8 @@ def prepare(tree, dstar=False):
 	run('git', 'apply', '--binary', PATCH_DIR / 'talkaround-key-vfo-home.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'battery-poll.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'p25-trunk-display.patch', cwd=tree)
-
-
+	run('git', 'apply', '--binary', PATCH_DIR / 'scan-skip-unknown.patch', cwd=tree)
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	run('git', 'submodule', 'update', '--init', '--depth=1', 'third_party/FreeRTOS-Kernel', cwd=tree)
 
 
@@ -485,6 +489,12 @@ def check_monitor_cw():
 		    '-Wall', '-Wextra', '-Werror', '-pedantic', '-Os',
 		    ROOT / 'experimental/sonde/test_imet.c', '-lm', '-o', binary)
 		run(binary)
+	with tempfile.TemporaryDirectory(prefix='dm-data-rx-') as tmp:
+		binary = Path(tmp) / 'data-rx-test'
+		run(*shlex.split(os.environ.get('HOSTCC', 'cc')), '-std=c11',
+		    '-Wall', '-Wextra', '-Werror', '-pedantic', '-Os',
+		    ROOT / 'experimental/data-rx/test_data_rx.c', '-lm', '-o', binary)
+		run(binary)
 
 
 def main():
@@ -493,7 +503,8 @@ def main():
 	                help='dedicated build directory (must be empty on first use)')
 	ap.add_argument('--cross', default=os.environ.get('CROSS', str(ROOT / 'toolchain/bin/csky-elf-')))
 	ap.add_argument('--extension', action='append', default=[], choices=(
-		'units', 'saver', 'p25-gps', 'p25-alias', 'dstar-gps', 'ysf-gps', 'm17-gps', 'networks', 'repeaters'),
+		'units', 'saver', 'p25-gps', 'p25-alias', 'dstar-gps', 'ysf-gps', 'm17-gps', 'caller-details', 'networks',
+		'repeaters'),
 		help='opt-in feature for a custom image, repeatable within the same family')
 	ap.add_argument('--lto', action='store_true', help='enable link-time optimization for the firmware image')
 	ap.add_argument('--jobs', type=int, default=min(os.cpu_count() or 2, 8))
@@ -521,11 +532,18 @@ def main():
 	                help='enable experimental P25 Phase 2 trunked voice')
 	ap.add_argument('--p25-phase2-calibration', type=Path, metavar='FILE',
 	                help='override the measured Phase 2 TX profiles in targets/dm32-p25-phase2-tx.json')
+	extended = ap.add_mutually_exclusive_group()
+	extended.add_argument('--extended-tx', action='store_true',
+	                      help='experimental multimode RX/TX, 200-350 MHz, in a separate build directory')
+	extended.add_argument('--extended-fm', action='store_true',
+	                help='experimental manual narrow FM, 200-350 MHz, in a separate build directory')
 	ap.add_argument('--bench-tx-1p25m', action='store_true',
 	                help='write the 220–230 MHz bench build with a separate name and output directory')
 	ap.add_argument('--monitor-cw-tests-only', action='store_true',
 	                help='run native Monitor Scan/CW regression tests without fetching or building firmware')
 	args = ap.parse_args()
+	if (args.extended_fm or args.extended_tx) and args.bench_tx_1p25m:
+		ap.error('select only one experimental TX profile')
 	if args.p25_phase2_calibration and not args.p25_phase2:
 		ap.error('--p25-phase2-calibration requires --p25-phase2')
 	if args.p25_phase2 and 'p25' in args.without:
@@ -559,14 +577,14 @@ def main():
 	if default_lang != 'en':
 		languages.add(LANGUAGES[default_lang])
 	extra = set(args.extension)
-	caller = extra & {'p25-gps', 'p25-alias', 'dstar-gps', 'ysf-gps', 'm17-gps'}
+	caller = extra & {'p25-gps', 'p25-alias', 'dstar-gps', 'ysf-gps', 'm17-gps', 'caller-details'}
 	directory = extra & {'networks', 'repeaters'}
 	if sum((bool(caller), bool(directory), 'units' in extra)) > 1:
 		ap.error('caller metadata, networks/repeaters and display units use separate source overlays')
 	for feature in sorted(caller):
 		if feature.split('-')[0] in disabled:
 			ap.error('--extension %s needs its digital mode enabled' % feature)
-	prepare(tree, dstar=True)
+	prepare(tree, dstar=True, data_rx=args.p25_phase2)
 	if args.p25_phase2:
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'p25-phase2-rx-acquisition.patch', cwd=tree)
@@ -626,9 +644,14 @@ def main():
 	run('git', 'apply', '--binary', PATCH_DIR / 'capacity-plus.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'air-grid-dtmf.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'easy-controls.patch', cwd=tree)
+	# The board registry step reads each board's make variables without this build's CONFIG_ values, so an extension
+	# whose mode another board lacks (--extension p25-gps) no longer fails a check on that board
+	run('git', 'apply', '--binary', PATCH_DIR / 'registry-make-env.patch', cwd=tree)
 	# Keep all existing styles and use the supported size optimization on full images.
 	for patch in ('factory-centered-scroll.patch', 'factory-centered-scroll-tests.patch'):
 		run('git', 'apply', '--binary', '-C1', PATCH_DIR / patch, cwd=tree)
+	# GPS: MGRS beside UTM as a Position format, from the same WGS 84 projection
+	run('git', 'apply', '--binary', PATCH_DIR / 'gps-mgrs.patch', cwd=tree)
 	# Optional overlays are independent of the shipped presets. Keep explicit selections
 	# and fail the build on overflow rather than switching off an existing mode.
 	if 'saver' in extra:
@@ -638,12 +661,31 @@ def main():
 		for patch in ('p25-caller-position.patch', 'p25-soft-id.patch', 'p25-soft-id-tx.patch',
 		              'dstar-caller-position.patch', 'ysf-caller-position.patch', 'm17-caller-position.patch'):
 			run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
+		# Tools > Caller details (CONFIG_CALLER_DETAILS): the last station heard in any mode, with what the caller
+		# switches chosen read of it
+		run('git', 'apply', '--binary', PATCH_DIR / 'caller-details.patch', cwd=tree)
 	if directory:
 		for patch in ('repeater-networks.patch', 'repeater-list.patch'):
 			run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
 	if 'units' in extra:
 		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'units-setting.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'radio-issues-dec14.patch', cwd=tree)
 	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'factory-centered-scroll-ci.patch', cwd=tree)
+	# P1 / P2 on Home step past the last zone to the VFO, the GPS pages and the APRS stations heard
+	run('git', 'apply', '--binary', PATCH_DIR / 'fast-keys-home.patch', cwd=tree)
+	# APRS: the beacon symbol and comment set on the radio
+	run('git', 'apply', '--binary', PATCH_DIR / 'aprs-symbol-comment.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'my-radio-digital-identity.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'squelch-level-one.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'ysf-room-memory.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'p25-trunk-manual-hold.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'wiresx-status-confirmation.patch', cwd=tree)
+	if args.extended_fm or args.extended_tx:
+		run('git', 'apply', '--binary', PATCH_DIR / 'extended-fm.patch', cwd=tree)
+	if args.extended_tx:
+		run('git', 'apply', '--binary', PATCH_DIR / 'extended-tx.patch', cwd=tree)
+	if args.p25_phase2:
+		run('git', 'apply', '--binary', PATCH_DIR / 'data-rx.patch', cwd=tree)
 	# The transparent 1200 baud KISS TNC (Tools > KISS on USB): raw AX.25 on the current FM channel, KISS
 	# TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path. Applied after every
 	# upstream patch so the KISS screens and strings are part of the synced UI catalogs and packed assets.
@@ -676,6 +718,12 @@ def main():
 		variant_suffix = '' if args.variant == 'full' else '-' + args.variant
 		bench_options = (f'BUILD=build/dm32{variant_suffix}-bench-1p25m',)
 		version += '-bench-1p25m'
+	extended_options = ()
+	if args.extended_fm or args.extended_tx:
+		variant_suffix = '' if args.variant == 'full' else '-' + args.variant
+		profile = 'tx' if args.extended_tx else 'fm'
+		extended_options = (f'BUILD=build/dm32{variant_suffix}-ext-{profile}',)
+		version = version[:11] + '-x' + profile
 	custom = (args.without or args.with_modules or not args.dstar or args.no_m17 or args.no_mdc1200 or bench_options
 	          or args.p25_phase2 or args.dstar_tx_gmsk or args.lang or args.default_lang or args.lto or extra)
 	preset = 'custom' if custom else args.variant
@@ -696,6 +744,10 @@ def main():
 		options['DSTAR_TX_GMSK'] = 'y'
 	options.update({name: 'y' if key in args.with_modules or (key in SIGNAL_MODULES and key not in disabled)
 	                else 'n' for key, name in EXPERIMENTAL_MODULES.items()})
+	# The published Full image has a satellite store. Keep the dedicated
+	# --with satellite preset and custom/Phase 2 configurations independent.
+	if preset == 'full':
+		options['SATELLITE_TLE'] = 'y'
 	for feature in sorted(caller):
 		options[feature.upper().replace('-', '_')] = 'y'
 	if 'units' in extra:
@@ -706,7 +758,7 @@ def main():
 		options['REPEATER_LIST'] = 'y'
 	lto_options = ('LTO=1',) if args.lto or args.variant == 'full' else ()
 	run('make', '-j%d' % args.jobs, 'BOARD=dm32', 'CROSS=' + args.cross, 'GITVERSION=' + version,
-	    'GITDIRTY=', 'RFOUNDRY_GIT_TIME=' + git_time, 'RFOUNDRY_PRESET=' + preset, *variant, *bench_options, *lto_options,
+	    'GITDIRTY=', 'RFOUNDRY_GIT_TIME=' + git_time, 'RFOUNDRY_PRESET=' + preset, *variant, *bench_options, *extended_options, *lto_options,
 	    *(f'CONFIG_{name}={value}' for name, value in options.items()), *dstar_options, *p25_phase2_options, 'all', 'stack-check', cwd=tree)
 
 
