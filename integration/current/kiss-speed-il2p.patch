@@ -29,10 +29,10 @@ index 1805681..56f99a2 100644
  // Smaller digital-mode sets can use larger task frames after LTO.
  // Add space for those stacks while keeping the same heap headroom.
 diff --git a/core/aprs/afsk.c b/core/aprs/afsk.c
-index 783d8d0..414db31 100644
+index db0c5bc..2cc1a1a 100644
 --- a/core/aprs/afsk.c
 +++ b/core/aprs/afsk.c
-@@ -58,6 +58,28 @@ size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t
+@@ -69,6 +69,28 @@ size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t
  	return n;
  }
  
@@ -61,7 +61,7 @@ index 783d8d0..414db31 100644
  // Hysteresis on the normalized difference, in 1/256 (13 = 0.05)
  // The high passed path's corner, two first-order stages. A one-bit correlator is short and its passband wide, so
  // audio under the tones (a receiver's hum, sub-audible tone residue) leaks into the mark correlator. A radio heard
-@@ -106,6 +128,16 @@ bool afsk_demod_init(afsk_demod_t *d, uint32_t rate, afsk_frame_fn fn, void *ctx
+@@ -117,6 +139,16 @@ bool afsk_demod_init(afsk_demod_t *d, uint32_t rate, afsk_frame_fn fn, void *ctx
  	return true;
  }
  
@@ -78,7 +78,7 @@ index 783d8d0..414db31 100644
  // |(i, q)| within about 3 %: max(M, 7/8 M + 1/2 m) of the larger and smaller part
  static uint32_t mag(int32_t i, int32_t q)
  {
-@@ -170,9 +202,14 @@ static void path_sample(afsk_demod_t *d, afsk_path_t *p, int32_t x, int32_t cm,
+@@ -181,9 +213,14 @@ static void path_sample(afsk_demod_t *d, afsk_path_t *p, int32_t x, int32_t cm,
  		if (p == &d->path[0]) {
  			d->bits++;
  		}
@@ -96,7 +96,7 @@ index 783d8d0..414db31 100644
  		}
  	}
  	if (mark != p->last_mark) {
-@@ -191,6 +228,11 @@ static void sample(afsk_demod_t *d, int16_t s)
+@@ -202,6 +239,11 @@ static void sample(afsk_demod_t *d, int16_t s)
  	d->ph_space += d->inc_space;
  	d->samples++;
  	path_sample(d, &d->path[0], s, cm, sm, cs, ss);
@@ -109,10 +109,10 @@ index 783d8d0..414db31 100644
  	int32_t x = s;
  	for (int k = 0; k < 2; k++) {
 diff --git a/core/aprs/afsk.h b/core/aprs/afsk.h
-index f120e53..346587f 100644
+index 1de92ec..6ddc469 100644
 --- a/core/aprs/afsk.h
 +++ b/core/aprs/afsk.h
-@@ -37,6 +37,9 @@ size_t afsk_mod(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp
+@@ -41,6 +41,9 @@ size_t afsk_mod(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp
  // The same with other tones at 1200 baud (MDC-1200: mark 1200 Hz, space 1800 Hz). afsk_mod is this with Bell 202's
  size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp, uint16_t mark_hz,
  		    uint16_t space_hz, int16_t *out, size_t max);
@@ -122,7 +122,7 @@ index f120e53..346587f 100644
  
  // A frame the demodulator found (FCS good): bytes without the FCS
  typedef void (*afsk_frame_fn)(const uint8_t *frame, size_t n, void *ctx);
-@@ -68,12 +71,17 @@ typedef struct {
+@@ -72,12 +75,17 @@ typedef struct {
  	uint32_t last_at;		// sample count when it was delivered
  	afsk_frame_fn fn;
  	void *ctx;
@@ -175,7 +175,7 @@ index a0fa659..9ba8146 100644
  				  (c->compressed ? SETTINGS_APRS_COMPRESSED : 0) |
  				  (c->after_ptt ? SETTINGS_APRS_AFTER_PTT : 0) | (c->boot ? SETTINGS_APRS_BOOT : 0) |
 diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
-index 615da74..bac46c7 100644
+index cd7580c..9d0b3e5 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
 @@ -66,6 +66,9 @@ typedef struct {
@@ -198,7 +198,7 @@ index 615da74..bac46c7 100644
  	uint8_t persist;
  	uint16_t slot_ms;
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index 649c6fa..70695b8 100644
+index bdb30ad..242e7d6 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -14,11 +14,20 @@
@@ -222,7 +222,7 @@ index 649c6fa..70695b8 100644
  #define TAIL_FLAGS	3
  #define MIN_FLAGS	8
  #define RF_TRIES	3		// a frame given up after this many failed transmissions
-@@ -291,7 +300,8 @@ static uint8_t rf_block(void)
+@@ -328,7 +337,8 @@ static uint8_t rf_block(void)
  }
  
  
@@ -232,7 +232,7 @@ index 649c6fa..70695b8 100644
  static uint8_t pool_alloc(void)
  {
  	for (uint8_t i = 0; i < FRAME_POOL; i++) {
-@@ -376,6 +386,14 @@ static bool queue_frame(uint8_t kind, const char *path, const char *info, size_t
+@@ -413,6 +423,14 @@ static bool queue_frame(uint8_t kind, const char *path, const char *info, size_t
  // Raw frame (digipeated, from the host) into the TX queue (lock held)
  static bool queue_raw(uint8_t kind, const uint8_t *frame, size_t n)
  {
@@ -247,7 +247,7 @@ index 649c6fa..70695b8 100644
  	if (n > AX25_FRAME_MAX) {
  		return false;
  	}
-@@ -418,6 +436,15 @@ static void host_emit_any(uint8_t type, const uint8_t *data, size_t n, bool only
+@@ -455,6 +473,15 @@ static void host_emit_any(uint8_t type, const uint8_t *data, size_t n, bool only
  	if (only_tnc && !aprs_s.cfg.kiss) {
  		return;
  	}
@@ -263,7 +263,7 @@ index 649c6fa..70695b8 100644
  	if (n + 1u > FRAME_BYTES) {
  		aprs_s.v.host_dropped++;
  		return;
-@@ -568,11 +595,86 @@ void aprs_ax25_init(uint32_t now_ms)
+@@ -605,11 +632,86 @@ void aprs_ax25_init(uint32_t now_ms)
  	aprs_s.out_pos = 0;
  	aprs_s.out_esc = 0;
  	aprs_s.taken = 0;
@@ -350,7 +350,7 @@ index 649c6fa..70695b8 100644
  	if (codeplug_serial() != aprs_s.cp_serial || now_ms - aprs_s.ident_ms >= IDENT_CHECK_MS * 12u) {
  		aprs_ax25_identity();
  	}
-@@ -908,6 +1010,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
+@@ -945,6 +1047,29 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
  	aprs_rx_frame(frame, n, aprs_s.now);
  }
  
@@ -380,7 +380,7 @@ index 649c6fa..70695b8 100644
  #if CONFIG_DUAL_WATCH
  #define RX_PACKET_GAP_MS	75u	// bridge a board audio half and the radio poll, and cover closing flags
  #define RX_PACKET_MAX_MS	3000u	// a maximum stuffed AX.25 frame takes under 2.65 s at 1200 baud
-@@ -976,9 +1101,12 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
+@@ -1013,9 +1138,12 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
  			aprs_s.rx_peak = m;
  		}
  	}
@@ -395,7 +395,7 @@ index 649c6fa..70695b8 100644
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
  			if (!aprs_s.rx_packet_seen || now_ms - aprs_s.rx_packet_last_ms >= RX_PACKET_GAP_MS) {
  				aprs_s.rx_packet_ms = now_ms;
-@@ -1022,6 +1150,8 @@ void aprs_rx_stop(void)
+@@ -1059,6 +1187,8 @@ void aprs_rx_stop(void)
  	if (!aprs_s.rx_running)
  		return;
  	if (rx_by_board()) {
@@ -404,7 +404,7 @@ index 649c6fa..70695b8 100644
  		if (board.afsk->rx_stop != NULL)
  			board.afsk->rx_stop();
  	} else {
-@@ -1041,10 +1171,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1078,10 +1208,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  	bool own = rx_by_board();
  	bool sonde = !aprs_s.cfg.kiss && r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
@@ -428,7 +428,7 @@ index 649c6fa..70695b8 100644
  	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
  	if (!want) {
-@@ -1061,7 +1203,34 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1098,7 +1240,34 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  			aprs_s.scope_count = 0;
  			UNLOCK();
  		}
@@ -464,7 +464,7 @@ index 649c6fa..70695b8 100644
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1077,6 +1246,10 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1114,6 +1283,10 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  		UNLOCK();
  	}
  	if (aprs_s.rx_running) {
@@ -475,7 +475,7 @@ index 649c6fa..70695b8 100644
  		uint16_t n = (uint16_t)(sizeof(aprs_s.rxbuf) / sizeof(aprs_s.rxbuf[0]));
  		uint16_t k;
  		while ((k = own ? h->rx_read(aprs_s.rxbuf, n) : (uint16_t)audio_mux_aprs_read(aprs_s.rxbuf, n)) != 0) {
-@@ -1154,8 +1327,10 @@ bool aprs_rx_listening(void)
+@@ -1191,8 +1364,10 @@ bool aprs_rx_listening(void)
  bool aprs_rf_pending(void)
  {
  	LOCK();
@@ -488,7 +488,7 @@ index 649c6fa..70695b8 100644
  	UNLOCK();
  	return p;
  }
-@@ -1173,30 +1348,108 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1210,30 +1385,108 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  {
  	LOCK();
  	aprs_s.now = now_ms;
@@ -605,7 +605,7 @@ index 649c6fa..70695b8 100644
  				e = keep;
  				break;
  			}
-@@ -1209,24 +1462,38 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1246,24 +1499,38 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		flags = MIN_FLAGS;	// a long preamble and a long frame: shorten the preamble
  	}
  	if (n == 0) {
@@ -651,7 +651,7 @@ index 649c6fa..70695b8 100644
  	aprs_s.v.rf_active = true;
  	aprs_changed();
  	UNLOCK();
-@@ -1237,37 +1504,56 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
+@@ -1274,37 +1541,56 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
  {
  	LOCK();
  	aprs_s.now = now_ms;
@@ -733,7 +733,7 @@ index 649c6fa..70695b8 100644
  	aprs_s.v.rf_active = false;
  	aprs_changed();
  	UNLOCK();
-@@ -1544,6 +1830,12 @@ void aprs_host_output_reset(void)
+@@ -1581,6 +1867,12 @@ void aprs_host_output_reset(void)
  	}
  	aprs_s.out_pos = 0;
  	aprs_s.out_esc = 0;
@@ -746,7 +746,7 @@ index 649c6fa..70695b8 100644
  	UNLOCK();
  }
  
-@@ -1551,6 +1843,49 @@ size_t aprs_host_output(uint8_t *out, size_t max)
+@@ -1588,6 +1880,49 @@ size_t aprs_host_output(uint8_t *out, size_t max)
  {
  	LOCK();
  	size_t n = 0;
@@ -3720,7 +3720,7 @@ index c12fa47..538f427 100644
  void kiss_tcp_view(dl_text_t *t);
  #endif
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
-index 367b071..d59f981 100644
+index fc0c3fe..0f6ce2f 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
 @@ -12,6 +12,7 @@
@@ -3731,7 +3731,7 @@ index 367b071..d59f981 100644
  #include "hal_dtmf.h"
  #include "codeplug/codeplug_modes.h"	// channel kinds (docs/spec/channel-modes.md): parked channels, in every build
  #include "codeplug/codeplug_tag.h"	// CODEPLUG_SYSTEM_NONE
-@@ -6852,7 +6853,7 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+@@ -6886,7 +6887,7 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
  #define APRS_SETTLE_MS		50	// the receiver settles on the frequency before the first carrier check
  #define APRS_TNC_HOLD_MS	500u	// KISS: quiet channel after a carrier before keying (the Quansheng BBS finding)
  #define APRS_KEYUP_MS		25	// carrier up before the tones (the preamble flags follow)
@@ -3740,7 +3740,7 @@ index 367b071..d59f981 100644
  
  static bool aprs_can_start(const radio_sm_t *sm)
  {
-@@ -7061,8 +7062,25 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -7095,8 +7096,25 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		if (now_ms - sm->aprs_ms < APRS_KEYUP_MS) {
  			return;
  		}
@@ -3859,10 +3859,10 @@ index 51dd7fd..bb36693 100644
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 76fb034..837affc 100644
+index 3587875..b32d745 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -31,6 +31,7 @@
+@@ -41,6 +41,7 @@
  #endif
  #include "dmr/dmrDataService.h"
  #include "config.h"
@@ -3870,7 +3870,7 @@ index 76fb034..837affc 100644
  #if CONFIG_DSTAR
  #include "dstar/dstar_codeplug.h"
  #endif
-@@ -7958,32 +7959,127 @@ static bool mixed_rx_start(void)
+@@ -8059,32 +8060,127 @@ static bool mixed_rx_start(void)
  
  // ======================= KISS TNC =======================
  
@@ -4015,7 +4015,7 @@ index 76fb034..837affc 100644
  	}
  }
  
-@@ -7997,7 +8093,13 @@ static const char *kiss_body(void)
+@@ -8098,7 +8194,13 @@ static const char *kiss_body(void)
  	sb_init(&b, t, sizeof t);
  	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  	sb_chr(&b, ' ');
@@ -4030,7 +4030,7 @@ index 76fb034..837affc 100644
  	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
  	sb_chr(&b, ' ');
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index a0a6f0d..90b0c39 100644
+index 7cfbfac..e22e392 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
 @@ -524,6 +524,7 @@ typedef enum {
@@ -4042,10 +4042,10 @@ index a0a6f0d..90b0c39 100644
  } ui_setting_t;
  
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index a99f43a..1bfec6d 100644
+index ca5a6e5..e8dcc43 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -341,6 +341,15 @@ int32_t ui_svc_setting_get(uint8_t id)
+@@ -342,6 +342,15 @@ int32_t ui_svc_setting_get(uint8_t id)
  	case UI_SET_KISS_TNC:
  		settings_read(&st);
  		return settings_kiss_tnc(&st);
@@ -4061,7 +4061,7 @@ index a99f43a..1bfec6d 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -640,6 +649,25 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -641,6 +650,25 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  		settings_end(hal_millis());
  		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
  		return true;
@@ -4177,7 +4177,7 @@ index 140ac04..0a3b909 100644
  	uint16_t (*rx_read)(int16_t *buf, uint16_t max);
  	void (*rx_stop)(void);
 diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
-index 81016b9..da5aba0 100644
+index 380e8cd..1d2a86c 100644
 --- a/platform/hrc7000/hrc_afsk.c
 +++ b/platform/hrc7000/hrc_afsk.c
 @@ -21,6 +21,8 @@
@@ -4219,53 +4219,54 @@ index 81016b9..da5aba0 100644
  			if (n == 0) {
  				done = true;
  				return;
-@@ -106,22 +116,11 @@ static bool route(bool on)
+@@ -106,7 +116,27 @@ static bool route(bool on)
  	return true;
  }
  
 -static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark, uint16_t space, uint8_t level)
 +// Start the timer and push the first chunks. The modulator is already initialized.
 +static bool arm(uint8_t level)
- {
--	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
--	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
--	    (space != AFSK_SPACE_HZ && space != 1800u)) {
--		return false;
--	}
--	if (!route(true)) {
--		return false;
--	}
--	tones = t;
--	nbits = n;
--	space_hz = space;
- 	int32_t a = (int32_t)level * hooks->amp_per_level;
- 	amp = (int16_t)(a > 32000 ? 32000 : a);
--	afsk_mod_init(&mod, 8000u);
- 	done = false;
- 	pending = false;
- 	drain = 0;
-@@ -136,6 +135,75 @@ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark,
- 	return true;
- }
- 
++{
++	int32_t a = (int32_t)level * hooks->amp_per_level;
++	amp = (int16_t)(a > 32000 ? 32000 : a);
++	done = false;
++	pending = false;
++	drain = 0;
++	if (!irq_set) {
++		hrc_irq_register(IRQ_TIMER4, tick);
++		hrc_irq_enable(IRQ_TIMER4, true);
++		irq_set = true;
++	}
++	fill();
++	busy = true;
++	hrc_timer_periodic(TIMER_AFSK, TICK_US);
++	return true;
++}
++
 +static bool tx_start_common(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark, uint16_t space,
 +			    uint8_t level, bool raw_mode)
-+{
-+	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
-+	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
-+	    (space != AFSK_SPACE_HZ && space != 1800u)) {
-+		return false;
-+	}
-+	if (!route(true)) {
-+		return false;
-+	}
-+	tones = t;
-+	nbits = n;
-+	space_hz = space;
+ {
+ 	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
+ 	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
+@@ -119,23 +149,61 @@ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark,
+ 	tones = t;
+ 	nbits = n;
+ 	space_hz = space;
+-	int32_t a = (int32_t)level * hooks->amp_per_level;
+-	amp = (int16_t)(a > 32000 ? 32000 : a);
 +	raw = raw_mode;
 +	psk_mode = false;
 +	gfsk_mode = false;
-+	afsk_mod_init(&mod, 8000u);
+ 	afsk_mod_init(&mod, 8000u);
+ 	if (space == AFSK_SPACE_HZ)
+ 		afsk_mod_mark_gain(&mod, hooks->mark_q12);	// (MDC-1200's 1800 Hz space: not measured, left alone)
+-	done = false;
+-	pending = false;
+-	drain = 0;
+-	if (!irq_set) {
+-		hrc_irq_register(IRQ_TIMER4, tick);
+-		hrc_irq_enable(IRQ_TIMER4, true);
+-		irq_set = true;
 +	return arm(level);
 +}
 +
@@ -4285,7 +4286,11 @@ index 81016b9..da5aba0 100644
 +{
 +	if (modem == NULL || busy || n == 0 || speed < 1u || speed > 3u) {
 +		return false;
-+	}
+ 	}
+-	fill();
+-	busy = true;
+-	hrc_timer_periodic(TIMER_AFSK, TICK_US);
+-	return true;
 +	if (!route(true)) {
 +		return false;
 +	}
@@ -4315,12 +4320,10 @@ index 81016b9..da5aba0 100644
 +	gfsk_mode = true;
 +	gfsk_mod_init(&gmod, 8000u, msb);
 +	return arm(level);
-+}
-+
+ }
+ 
  static bool tx_busy(void)
- {
- 	return busy;
-@@ -156,6 +224,34 @@ static void tx_stop(void)
+@@ -158,6 +226,34 @@ static void tx_stop(void)
  #if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
  static bool receiving;
  
@@ -4355,7 +4358,7 @@ index 81016b9..da5aba0 100644
  static bool rx_start(void)
  {
  	if (modem == NULL || hooks == NULL || receiving) {
-@@ -188,12 +284,16 @@ static void rx_stop(void)
+@@ -190,12 +286,16 @@ static void rx_stop(void)
  const hal_afsk_t hrc_afsk = {
  #if CONFIG_APRS_AFSK
  	.tx_start = tx_start,
@@ -4373,7 +4376,7 @@ index 81016b9..da5aba0 100644
  	.rx_stop = rx_stop,
  	.rx_discontinuity = hrc_fm_rx_discontinuity,
 diff --git a/tests/host/Makefile b/tests/host/Makefile
-index 6ba50a7..7d9f9d0 100644
+index 31ed66d..2fafbe4 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
 @@ -280,15 +280,39 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
@@ -4440,10 +4443,10 @@ index 6ba50a7..7d9f9d0 100644
  	@"$(TSHARK)" -r tcpTest.pcap -o ip.check_checksum:TRUE -o tcp.check_checksum:TRUE -T fields -e _ws.malformed -e _ws.expert.message 2>&1 \
  		| grep -i -E "malformed|bad checksum|checksum.*incorrect" > tcpTest.expert || true
 diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
-index 23d82eb..55d4402 100644
+index ba4ee99..c826ac0 100644
 --- a/tests/host/aprsRadioTest.c
 +++ b/tests/host/aprsRadioTest.c
-@@ -47,7 +47,7 @@ static struct {
+@@ -48,7 +48,7 @@ static struct {
  	uint8_t noise_on_aprs;	// noise reading on 144.390 (low = a carrier)
  	uint8_t noise_on_ch;	// ... and on the channel (0: none there, the squelch stays closed)
  	// AFSK
@@ -4452,7 +4455,7 @@ index 23d82eb..55d4402 100644
  	uint16_t nbits;
  	uint16_t space;		// the space tone of the last transmission
  	radio_bw_t tx_bw;
-@@ -66,8 +66,11 @@ static unsigned retunes_with_aprs_audio;
+@@ -67,8 +67,11 @@ static unsigned retunes_with_aprs_audio;
  #endif
  static uint32_t now;
  uint32_t hal_millis(void) { return now; }	// ui_svc_aprs.c
@@ -4465,7 +4468,7 @@ index 23d82eb..55d4402 100644
  
  static void r_init(void) {}
  static void r_set_mode(radio_mode_t m) { (void)m; }
-@@ -134,8 +137,15 @@ static void decode_tones(void)
+@@ -135,8 +138,15 @@ static void decode_tones(void)
  	hdlc_dec_init(&d);
  	for (uint32_t i = 0; i < hw.nbits; i++) {
  		size_t n = hdlc_dec_bit(&d, hdlc_tone_bit(hw.tones, i));
@@ -4482,7 +4485,7 @@ index 23d82eb..55d4402 100644
  			ax25_to_tnc2(&f, frames[nframes++], AX25_TNC2_MAX);
  		}
  	}
-@@ -248,6 +258,7 @@ static const char *const power_names[] = { "L", "H" };
+@@ -249,6 +259,7 @@ static const char *const power_names[] = { "L", "H" };
  
  // A module that is always there and always on (hal_gps_t with no hooks)
  static const hal_gps_t fake_gps = { 0 };
@@ -4490,7 +4493,7 @@ index 23d82eb..55d4402 100644
  
  const board_t board = {
  	.name = "fake",
-@@ -263,6 +274,8 @@ const board_t board = {
+@@ -264,6 +275,8 @@ const board_t board = {
  	.battery_low_mv = 6400,
  	.battery_critical_mv = 6000,
  	.afsk = &fake_afsk,
@@ -4499,7 +4502,7 @@ index 23d82eb..55d4402 100644
  	.audio = &fake_audio,
  	.audio_tap = &fake_tap,
  	.bcast = &fake_bcast,
-@@ -398,6 +411,8 @@ static void reset(void)
+@@ -411,6 +424,8 @@ static void reset(void)
  #endif
  	hw.noise_on_aprs = 120;
  	nframes = 0;
@@ -4508,7 +4511,7 @@ index 23d82eb..55d4402 100644
  	memset(frames, 0, sizeof(frames));
  	now = 1000;
  	memset(&chan, 0, sizeof(chan));
-@@ -483,6 +498,48 @@ static void rx_line(const char *tnc2)
+@@ -498,6 +513,48 @@ static void rx_line(const char *tnc2)
  	aprs_rx_frame(buf, n, now);
  }
  
@@ -4557,7 +4560,7 @@ index 23d82eb..55d4402 100644
  // One raw AX.25 frame into the receive path, without the APRS UI / no-layer-3 filter
  static void rx_frame_raw(uint8_t control, uint8_t pid, const char *info)
  {
-@@ -1054,6 +1111,122 @@ static void test_host_kiss_nmea(void)
+@@ -1069,6 +1126,122 @@ static void test_host_kiss_nmea(void)
  	CHECK(!host_out_has("GQ1TST-7>APZRDF,TCPIP*:!/"));
  }
  
@@ -4680,7 +4683,7 @@ index 23d82eb..55d4402 100644
  // The last try's ack wait ends while the frequency is blocked: the message is over, not pending forever
  static void test_message_ends_blocked(void)
  {
-@@ -2700,6 +2873,8 @@ int main(void)
+@@ -2758,6 +2931,8 @@ int main(void)
  	test_tx_power();
  	test_tx_power_own();
  	test_host_kiss_nmea();
