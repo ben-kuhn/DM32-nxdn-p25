@@ -2885,10 +2885,10 @@ index 0000000..3815b17
 +#endif
 diff --git a/core/aprs/psk.c b/core/aprs/psk.c
 new file mode 100644
-index 0000000..e07d2b5
+index 0000000..7e366ed
 --- /dev/null
 +++ b/core/aprs/psk.c
-@@ -0,0 +1,423 @@
+@@ -0,0 +1,539 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +#include "aprs/psk.h"
 +#include <string.h>
@@ -2919,6 +2919,50 @@ index 0000000..e07d2b5
 +#define PSK_RRC_SPAN	8
 +#define PSK_RRC_RES	32
 +#define PSK_RRC_LEN	(2 * PSK_RRC_SPAN * PSK_RRC_RES + 1)
++
++// Windowed-sinc low-pass for the QPSK receiver, fc 1000 Hz at 1200 baud (0.833 of the
++// symbol rate), Hamming window over +-8 symbols, 32 points a symbol, Q12. The demodulator
++// normalises the taps to a DC gain of six (24576 in Q12) at every sample rate.
++#define PSK_LPF_SPAN	8
++#define PSK_LPF_RES	32
++#define PSK_LPF_LEN	(2 * PSK_LPF_SPAN * PSK_LPF_RES + 1)
++#define PSK_LPF_GAIN	24576
++
++static const int16_t lpf_tab[PSK_LPF_LEN] = {
++	-11, -10, -9, -7, -5, -3, -1, 1, 4, 6, 8, 10, 12, 13, 14, 15,
++	15, 15, 15, 14, 13, 12, 10, 7, 5, 2, -1, -4, -7, -11, -13, -16,
++	-19, -21, -22, -23, -23, -23, -22, -21, -18, -15, -12, -8, -4, 1, 6, 11,
++	16, 21, 25, 29, 32, 35, 37, 37, 37, 36, 34, 30, 26, 20, 14, 7,
++	0, -8, -16, -24, -31, -38, -45, -50, -54, -57, -59, -59, -57, -54, -48, -42,
++	-34, -24, -14, -2, 10, 22, 34, 46, 57, 67, 75, 82, 87, 89, 89, 87,
++	82, 75, 65, 53, 39, 24, 7, -11, -29, -47, -64, -81, -96, -109, -119, -126,
++	-130, -131, -128, -122, -112, -98, -81, -61, -39, -15, 10, 36, 63, 88, 112, 134,
++	152, 168, 179, 186, 188, 184, 176, 162, 144, 121, 93, 62, 29, -7, -44, -81,
++	-117, -151, -183, -210, -233, -250, -260, -264, -261, -250, -233, -208, -177, -139, -97, -50,
++	0, 52, 104, 155, 203, 248, 288, 321, 347, 364, 371, 369, 356, 334, 301, 258,
++	207, 149, 84, 14, -58, -132, -205, -275, -341, -399, -449, -489, -516, -531, -531, -517,
++	-488, -445, -387, -317, -234, -142, -42, 64, 173, 281, 387, 488, 579, 659, 724, 772,
++	802, 811, 798, 762, 703, 622, 519, 396, 255, 99, -68, -244, -424, -603, -777, -941,
++	-1090, -1218, -1322, -1396, -1438, -1442, -1406, -1327, -1205, -1037, -825, -568, -269, 71, 447, 856,
++	1292, 1751, 2225, 2709, 3196, 3678, 4149, 4600, 5026, 5420, 5774, 6085, 6346, 6554, 6705, 6796,
++	6827, 6796, 6705, 6554, 6346, 6085, 5774, 5420, 5026, 4600, 4149, 3678, 3196, 2709, 2225, 1751,
++	1292, 856, 447, 71, -269, -568, -825, -1037, -1205, -1327, -1406, -1442, -1438, -1396, -1322, -1218,
++	-1090, -941, -777, -603, -424, -244, -68, 99, 255, 396, 519, 622, 703, 762, 798, 811,
++	802, 772, 724, 659, 579, 488, 387, 281, 173, 64, -42, -142, -234, -317, -387, -445,
++	-488, -517, -531, -531, -516, -489, -449, -399, -341, -275, -205, -132, -58, 14, 84, 149,
++	207, 258, 301, 334, 356, 369, 371, 364, 347, 321, 288, 248, 203, 155, 104, 52,
++	0, -50, -97, -139, -177, -208, -233, -250, -261, -264, -260, -250, -233, -210, -183, -151,
++	-117, -81, -44, -7, 29, 62, 93, 121, 144, 162, 176, 184, 188, 186, 179, 168,
++	152, 134, 112, 88, 63, 36, 10, -15, -39, -61, -81, -98, -112, -122, -128, -131,
++	-130, -126, -119, -109, -96, -81, -64, -47, -29, -11, 7, 24, 39, 53, 65, 75,
++	82, 87, 89, 89, 87, 82, 75, 67, 57, 46, 34, 22, 10, -2, -14, -24,
++	-34, -42, -48, -54, -57, -59, -59, -57, -54, -50, -45, -38, -31, -24, -16, -8,
++	0, 7, 14, 20, 26, 30, 34, 36, 37, 37, 37, 35, 32, 29, 25, 21,
++	16, 11, 6, 1, -4, -8, -12, -15, -18, -21, -22, -23, -23, -23, -22, -21,
++	-19, -16, -13, -11, -7, -4, -1, 2, 5, 7, 10, 12, 13, 14, 15, 15,
++	15, 15, 14, 13, 12, 10, 8, 6, 4, 1, -1, -3, -5, -7, -9, -10,
++	-11,
++};
 +
 +static const int16_t rrc_tab[PSK_RRC_LEN] = {
 +	-10, -10, -10, -9, -9, -8, -7, -5, -4, -2, -1, 1, 3, 4, 6, 7,
@@ -2999,6 +3043,51 @@ index 0000000..e07d2b5
 +		return rrc_tab[PSK_RRC_LEN - 1];
 +	int32_t a = rrc_tab[i], b = rrc_tab[i + 1];
 +	return a + (int32_t)(((int64_t)(b - a) * f) >> 16);
++}
++
++// The low-pass table at tau (Q16 symbol units), Q12. Linear interpolation like rrc_at.
++static int32_t lpf_at(int32_t tau_q16)
++{
++	int32_t x = (tau_q16 + (PSK_LPF_SPAN << 16)) * PSK_LPF_RES;
++	int32_t i = x >> 16;
++	uint32_t f = (uint32_t)x & 0xffffu;
++	if (i < 0)
++		return lpf_tab[0];
++	if (i >= PSK_LPF_LEN - 1)
++		return lpf_tab[PSK_LPF_LEN - 1];
++	int32_t a = lpf_tab[i], b = lpf_tab[i + 1];
++	return a + (int32_t)(((int64_t)(b - a) * f) >> 16);
++}
++
++// QPSK receive filter: flat to 1000 Hz and no matched-filter ringing on Direwolf's rectangular
++// V.26 symbols, which keeps the eye wide at the 8 kHz FM tap.
++static void build_lpf(psk_demod_t *d)
++{
++	uint32_t sr = symbol_rate(d->speed);
++	uint32_t half = (PSK_LPF_SPAN * d->rate + sr - 1u) / sr;
++	if (2u * half + 1u > PSK_FIR_MAX)
++		half = (PSK_FIR_MAX - 1u) / 2u;
++	d->ncoef = (uint16_t)(2u * half + 1u);
++	d->fir_delay = half;
++	int32_t raw[PSK_FIR_MAX];
++	int64_t sum = 0;
++	for (uint32_t j = 0; j < d->ncoef; j++) {
++		int32_t tau = (int32_t)(((int64_t)((int32_t)j - (int32_t)half) * (int64_t)sr * 65536) / (int64_t)d->rate);
++		raw[j] = lpf_at(tau);
++		sum += raw[j];
++	}
++	if (sum == 0) {
++		d->coef[half] = 4096;
++		return;
++	}
++	for (uint32_t j = 0; j < d->ncoef; j++) {
++		int32_t c = (int32_t)(((int64_t)raw[j] * PSK_LPF_GAIN) / sum);
++		if (c > 32767)
++			c = 32767;
++		else if (c < -32768)
++			c = -32768;
++		d->coef[j] = (int16_t)c;
++	}
 +}
 +
 +void psk_mod_init(psk_mod_t *m, uint32_t rate, uint8_t speed, bool msb)
@@ -3134,6 +3223,10 @@ index 0000000..e07d2b5
 +		memcpy(d->coef, lp, sizeof lp);
 +		d->ncoef = 15;
 +		d->fir_delay = 7;
++		return;
++	}
++	if (d->speed == 1) {
++		build_lpf(d);
 +		return;
 +	}
 +	uint32_t sr = symbol_rate(d->speed);
@@ -3290,20 +3383,43 @@ index 0000000..e07d2b5
 +			return;
 +		}
 +		int32_t i = out_at(d, t, false), q = out_at(d, t, true);
++		int64_t corr = 0;
 +		if (d->started) {
 +			int32_t dot = i * d->prev_i + q * d->prev_q;
 +			int32_t cross = q * d->prev_i - i * d->prev_q;
 +			uint8_t p = phase_index(dot, cross, d->speed);
 +			emit_bits(d, d->speed == 2 ? phase_to_gray_v27[p] : phase_to_gray_v26[p]);
++			if (d->speed == 1) {
++				// Gardner detector on the complex baseband: the midpoint between
++				// this symbol and the previous one says which side of the eye we
++				// sample. Unlike the early/late power comparison it does not
++				// follow the data's amplitude, which matters for rectangular
++				// V.26 at 8 kHz.
++				int64_t midt = t - (int64_t)d->sym_inc / 2;
++				int32_t mi = out_at(d, midt, false), mq = out_at(d, midt, true);
++				int64_t e = -((int64_t)(i - d->prev_i) * mi + (int64_t)(q - d->prev_q) * mq);
++				int64_t p2 = ((int64_t)i * i + (int64_t)q * q +
++					      (int64_t)d->prev_i * d->prev_i + (int64_t)d->prev_q * d->prev_q) / 2 + 1;
++				corr = (e << 16) / (p2 << 2);	// 0.25 sample correction at full error
++				if (corr > (int64_t)d->quarter_inc)
++					corr = d->quarter_inc;
++				else if (corr < -(int64_t)d->quarter_inc)
++					corr = -(int64_t)d->quarter_inc;
++			}
 +		}
 +		d->prev_i = i;
 +		d->prev_q = q;
 +		d->started = true;
-+		d->pend_q = t;
-+		d->pend = true;
-+		d->next_q = t + d->sym_inc;
++		if (d->speed == 1) {
++			d->next_q = t + d->sym_inc + corr;
++		} else {
++			d->pend_q = t;
++			d->pend = true;
++			d->next_q = t + d->sym_inc;
++		}
 +	}
-+	timing_update(d);
++	if (d->speed != 1)
++		timing_update(d);
 +	d->sample++;
 +}
 +
