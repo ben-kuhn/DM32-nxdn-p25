@@ -2,7 +2,7 @@
 
 This is a fork of the DM-32UV multimode firmware. It keeps the DMR, P25,
 NXDN, M17, YSF, D-STAR, FM and AM receive modes, and turns the radio into a
-**transparent 1200 baud KISS packet TNC** on the current FM channel.
+**transparent KISS packet TNC** on the current FM channel.
 
 The radio does the packet modem work; your computer runs the packet program.
 The radio itself needs no APRS configuration or callsign; your packet program
@@ -176,8 +176,8 @@ computer's packet program builds the AX.25 frames.
 
 1. Select the FM packet channel.
 2. Open **Menu → Tools → KISS on USB** and press **OK** to turn the TNC on.
-3. The radio is now a 1200 baud Bell 202 KISS TNC on that channel. Its APRS
-   side is suspended while KISS is on.
+3. The radio is now a KISS TNC on that channel. Its APRS side is suspended
+   while KISS is on.
 4. Connect the computer to the radio and start your packet program.
 
 ### Serial connection
@@ -202,12 +202,70 @@ TCP.
 To go back to serial, open **Tools → USB network** again and choose the serial
 mode, or restart the radio.
 
-### KISS settings
+### KISS menu settings
 
-This image has one modem setting: **1200 baud Bell 202 AFSK**, the standard
-packet mode. Use 1200 baud in the host program. The host sets **TXDELAY**,
-**PERSIST**, **SLOTTIME** and **TXTAIL** through KISS; the defaults are fine
-for a first test.
+Under **Tools → KISS on USB**:
+
+| Setting | What it does |
+|---|---|
+| **Speed** | `1200`, `2400` or `4800` baud. |
+| **Modulation** | The modes the speed can carry. `1200`: **AFSK** (Bell 202). `2400`: **QPSK-B** is V.26B (MFJ-2400/Direwolf `-J`) on 1800 Hz; **QPSK-A** is V.26A on 1500 Hz, the NinoTNC/QtSoundModem mode. `4800`: **8PSK** is V.27 on 1800 Hz; **GFSK** is the baseband RUH-4800 mode (Dire Wolf `-B 4800 -g`, NinoTNC mode 4). |
+| **FEC** | `Off` sends ordinary AX.25 HDLC. `FX.25` adds the standard FX.25 correlation tag and Reed–Solomon check bytes around an ordinary AX.25 frame. `IL2P` is plain IL2P (Dire Wolf). `IL2P+CRC` adds the standard trailing CRC and is the variant NinoTNC uses by default. The receiver accepts both plain and CRC IL2P, so `IL2P+CRC` talks to either reference TNC. |
+
+Both ends of a link must use the **same speed**, **modulation** and **FEC
+setting**. A 300 ms KISS TXDELAY preamble (the default) gives the 4800 timing
+loop enough symbols to lock. `QPSK-A` also wants that preamble: its V.26A
+timing detector has a null at an exact half-symbol clock offset, which a real
+signal's noise breaks but a noiseless loopback does not.
+
+### Dire Wolf and NinoTNC
+
+The two reference TNCs do not support the same set of modes. This is the
+honest map, not a claim that every mode talks to both:
+
+| Mode | Dire Wolf | NinoTNC | This firmware |
+|---|---|---|---|
+| 1200 AFSK AX.25 (Bell 202) | yes | yes | yes |
+| 1200 AFSK IL2P | yes, plain | yes, **IL2P+CRC** | yes: `IL2P` for Dire Wolf, `IL2P+CRC` for NinoTNC; the receiver accepts both, Type 0 and Type 1 headers |
+| 2400 QPSK | V.26A (`-j`) and V.26B (`-J`) | V.26A at 1500 Hz | both: `QPSK-B` is V.26B, `QPSK-A` is V.26A |
+| 4800 | V.27 8PSK | GFSK RUH-4800 | V.27 and GFSK |
+| 4800 GFSK RUH-4800 | yes (Dire Wolf/QtSM RUH) | yes | yes, offline verified; on-air pending |
+| 9600 G3RUH | yes | yes | no: the DM-32UV tap is 8 kHz, 0-3 kHz |
+| FX.25 | yes | no | yes, with the standard NRZI |
+| 3600 QPSK, 9600 GFSK, 19200 4FSK | no | yes | not implemented |
+
+**1200 AFSK AX.25** talks to both reference TNCs. **1200 IL2P** now does too:
+use `IL2P` for a plain-IL2P Dire Wolf and `IL2P+CRC` for NinoTNC's default; the
+receiver reads either, and accepts Dire Wolf's translated (Type 1) headers as
+well as the transparent (Type 0) form. **2400** has both variants: `QPSK-B` is
+the V.26B/MFJ/Direwolf `-J` mode (checked in both directions), and `QPSK-A` is
+the V.26A/1500 Hz mode for NinoTNC and QtSoundModem. **4800 8PSK** is V.27,
+checked against Dire Wolf `-B 4800`. **FX.25** is Dire Wolf only, now with the
+standard NRZI (verified against Dire Wolf's `gen_packets -X` and `atest`).
+
+**RUH-4800 GFSK** is the 4800 mode both Dire Wolf and NinoTNC support. The
+DM-32UV's FM tap is 8 kHz, only 1.67 samples per bit, so the receiver uses a
+feed-forward phase search: each 80-sample block (exactly 48 bits) picks the
+sampling phase with the largest eye, with a slow tracker between blocks. It
+decodes Dire Wolf's 8 kHz AX.25, FX.25 and IL2P GFSK files, and Dire Wolf's
+44.1 kHz `atest` decodes our GFSK output. The offline checks are
+`tests/host/gfskTest` (AX.25, FX.25, IL2P and IL2P+CRC loopback at 8 kHz) and
+`tests/host/gfskTest --decode ax25|il2p|fx25 recording.wav` for a 16-bit
+8 kHz capture. While receiving GFSK the radio turns off the FM voice band-pass
+(`FM_BANDWIDTH` bit 6) so the discriminator audio stays flat, and restores the
+channel's filter on leaving KISS or selecting another modulation. **On-air
+validation on the DM-32UV is still pending.**
+
+**9600 G3RUH** is a hardware limit: the tap cannot pass its 4.8 kHz baseband.
+
+FX.25 is kept for Dire Wolf compatibility. It is a single RS block, so a full
+256-byte-information AX.25 frame does not fit; the radio falls back to plain
+AX.25, as Dire Wolf does. Plain AX.25 carries information fields up to 1024
+bytes; IL2P's payload limit is 1023 bytes, so use **FEC Off** for the largest
+frames.
+
+The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
+through KISS. The defaults are fine for a first test.
 
 The 1200 AFSK AX.25 mode is Bell 202 and talks to both reference TNCs,
 Dire Wolf and NinoTNC, as well as classic hardware TNCs. The main image has
@@ -238,9 +296,14 @@ network.
 
 ## What this fork changes
 
-- A transparent KISS TNC on the current FM channel: raw AX.25 frames at 1200
-  baud Bell 202, no APRS policy, the channel's frequency, power, bandwidth and
-  tone.
+- A transparent KISS TNC on the current FM channel: raw AX.25 frames, no APRS
+  policy, the channel's frequency, power, bandwidth and tone.
+- 1200 AFSK, 2400 QPSK-B (V.26B) or QPSK-A (V.26A at 1500 Hz), and 4800
+  8PSK (V.27) or GFSK (RUH-4800), with speed, modulation and FEC chosen
+  separately.
+- Optional FX.25, IL2P or IL2P+CRC framing with Reed–Solomon error correction.
+- A variable-length KISS queue supports 1024-byte information fields and
+  streams any AX.25 v2.2 window the host paces through it.
 - The HDLC decoder accepts 17-byte supervisory frames (`RR`, `REJ`, `UA`), so
   connected-mode transfers no longer stall at the first ACK.
 - After a KISS transmission the receiver is restored directly, so the radio
@@ -248,23 +311,30 @@ network.
 - All of the upstream DMR, P25, NXDN, M17, YSF, D-STAR, FM and AM receive
   features are retained.
 
-A development branch also carries experimental 2400 QPSK / 4800 8PSK and
-IL2P framing. Those modes are not part of this image and need on-air
-validation before they are merged.
-
 ## AX.25 v2.2
 
 The radio is still a transparent modem: your computer's AX.25 stack runs
 v2.2. SABME, XID, SREJ, FRMR and modulo-128 control fields pass through
-untouched. The frame buffers hold the longest v2.2 I-frame (a 256-byte
-information field, 329 bytes on the air).
+untouched. The transparent TNC accepts AX.25 frames up to 1097 bytes without
+FCS (a 1024-byte information field with the full ten-address path); APRS and
+the radio's own beacons stay at the standard 256-byte limit.
 
-The KISS transmit/receive pool holds eight frames. Set your host's MAXFRAME
-(or EMAXFRAME) to 8 or less; the radio does not negotiate XID itself, so a
-larger window can overrun the pool. The 1200 baud tone buffer also assumes
-the default KISS TXDELAY/TXTAIL; a very long tail plus a maximum frame may not
-fit in one transmission.
+While Tools > KISS is on, host frames use a variable-length queue in the
+10.5 KB DMR/NXDN replay workspace. There is **no frame-count window limit**:
+anything that fits is buffered whole (for example 9 × 1 KiB frames, 31 ×
+329-byte frames, or a 127-frame window of short frames), and larger byte
+volumes stream through the queue as frames are transmitted. KISS has no flow
+control, so a host that writes a whole maximum-size window faster than the
+radio can send it can still overrun the queue; drops are counted. Use a
+smaller MAXFRAME/PACLEN or pace the host for those windows. KISS over TCP
+streams large frames with TCP backpressure; the USB network serial/UDP path
+remains limited by its 600-byte frames. Local DMR/NXDN voice replay is
+unavailable while KISS is on and is reset when KISS is turned off.
 
+FX.25 uses one Reed-Solomon block, so a frame larger than about 239 bytes
+after bit stuffing does not fit. The radio then falls back to plain AX.25 for
+that frame, as Direwolf does. IL2P's payload limit is 1023 bytes; use FEC
+Off if you need the full 1024-byte information field.
 ## Troubleshooting
 
 **The flasher does not see the radio.**
@@ -278,9 +348,9 @@ your backup with the web flasher, or open the codeplug editor and write your
 channels.
 
 **The TNC receives nothing.**
-Check the packet channel, the squelch (try 0 or 1), and that the host program
-is in KISS mode at 1200 baud on the right serial port. Make sure the other
-station is using 1200 baud Bell 202.
+Check the packet channel, the squelch (try 0 or 1), the speed and FEC
+settings, and that the host program is in KISS mode on the right serial port.
+Make sure the other station is using the same speed and framing.
 
 **The TNC will not transmit.**
 Check that the channel is not RX-only, that the TX frequency is correct, that
@@ -288,9 +358,10 @@ no CTCSS/DCS tone is blocking the repeater, and that the host program is
 actually sending a frame. KISS waits for a clear channel before keying.
 
 **Garbled or missing frames.**
-The usual causes are the wrong bandwidth or too much/too little deviation, and
-on receive a squelch that closes on weak packets. Start with 12.5 kHz and a
-low squelch.
+The usual causes are a speed mismatch (1200 versus 2400/4800), an FEC
+mismatch, the wrong bandwidth, or too much/too little deviation. Start with
+1200 AFSK, FEC off, 12.5 kHz, and a low squelch; once that works, try the
+faster modes.
 
 **The radio will not start.**
 Put it back in update mode (PTT + SK1) and flash again. The bootloader is not
