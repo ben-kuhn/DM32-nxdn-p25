@@ -806,9 +806,10 @@ def main():
 		options['DSTAR_TX_GMSK'] = 'y'
 	options.update({name: 'y' if key in args.with_modules or (key in SIGNAL_MODULES and key not in disabled)
 	                else 'n' for key, name in EXPERIMENTAL_MODULES.items()})
-	# The published Full image has a satellite store. Keep the dedicated
-	# --with satellite preset and custom/Phase 2 configurations independent.
-	if preset == 'full' or args.modem_free:
+	# The KISS PSK/FEC patch series needs the full preset's flash budget on the
+	# DM-32UV, so keep the satellite store opt-in (--with satellite) or in the
+	# dedicated signal-tools profile instead of forcing it on every full build.
+	if args.modem_free:
 		options['SATELLITE_TLE'] = 'y'
 	if args.modem_free:
 		version += '-sig'
