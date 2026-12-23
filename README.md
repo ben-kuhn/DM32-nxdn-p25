@@ -409,8 +409,7 @@ this hardware path.
   machine and APRS/AX.25 engine.
 - **lyra XE1POC** and the **donttellmeimcute/DM32-nxdn-p25** contributors for
   the multimode DM-32UV work, M17, YSF, D-STAR and the web CPS/flasher.
-- The DM-32UV and packet radio community, including KU0HN-10 for the BBS used
-  in the connected-mode test.
+- The DM-32UV and packet radio community.
 
 ## License
 
