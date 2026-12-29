@@ -1,0 +1,105 @@
+--- a/core/aprs/aprs_int.h
++++ b/core/aprs/aprs_int.h
+@@ -117,6 +117,7 @@
+ 	bool sonde_running;
+ 	uint32_t rx_start_fails, rx_retry_ms;	// starts the board refused; the next try (RX_RETRY_MS later)
+ 	bool rx_retry_wait;			// the last start was refused: wait for rx_retry_ms
++	uint32_t rx_flags_ms;			// the RX decoder's last opening flag: the channel-carrier hold
+ #if CONFIG_DUAL_WATCH
+ 	bool rx_packet_seen;
+ 	uint32_t rx_packet_ms, rx_packet_last_ms;
+--- a/core/aprs/aprs.h
++++ b/core/aprs/aprs.h
+@@ -227,6 +227,7 @@
+ bool aprs_scope_snapshot(int16_t out[APRS_SCOPE_SAMPLES], uint32_t *seq, uint32_t *stamp);
+ // Received audio (the radio task reads it from the board's receive path or the PCM stream while receiving FM)
+ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms);
++bool aprs_rx_carrier(uint32_t now_ms);
+ // A decoded AX.25 frame (without the FCS): from the demodulator, or the tests
+ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms);
+ // A DMR caller's position (ETSI GPS Info) for the station list: named by its alias's callsign, else its DMR ID.
+--- a/core/aprs/aprs_ax25.c
++++ b/core/aprs/aprs_ax25.c
+@@ -1148,12 +1148,21 @@
+ 			aprs_s.rx_peak = m;
+ 		}
+ 	}
++	uint8_t dcd_before = aprs_s.rx_psk || aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK ?
++				     aprs_s.psk_hdlc.flags : aprs_s.demod.path[0].hdlc.flags;
+ 	if (aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK)
+ 		gfsk_demod(&aprs_s.gfsk, s, n);
+ 	else if (aprs_s.rx_psk)
+ 		psk_demod(&aprs_s.psk, s, n);
+ 	else
+ 		afsk_demod(&aprs_s.demod, s, n);
++	// A peer's preamble opens flags continuously: the decoder's flag counter moving is the
++	// channel-carrier signal the FSM's clear-channel check uses while the squelch may not
++	// (a full-deviation carrier can read as noise to it; bringup-PLAN.md Phase 2).
++	if ((aprs_s.rx_psk || aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK ?
++			     aprs_s.psk_hdlc.flags : aprs_s.demod.path[0].hdlc.flags) != dcd_before) {
++		aprs_s.rx_flags_ms = now_ms != 0 ? now_ms : 1;
++	}
+ #if CONFIG_DUAL_WATCH
+ 	for (int i = 0; !aprs_s.rx_psk && aprs_s.rx_mod != SETTINGS_KISS_MOD_GFSK && i < AFSK_PATHS; i++) {
+ 		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
+@@ -1168,6 +1177,15 @@
+ #endif
+ }
+ 
++#define APRS_RX_CARRIER_HOLD_MS	40u	// the channel-carrier hold after the last opening flag
++
++// The KISS receiver hears a peer right now: its preamble's opening flags arrived within the hold window
++// (the receive copy is open through the clear-channel wait; bringup-PLAN.md Phase 2)
++bool aprs_rx_carrier(uint32_t now_ms)
++{
++	return aprs_s.rx_running && (uint32_t)(now_ms - aprs_s.rx_flags_ms) < APRS_RX_CARRIER_HOLD_MS;
++}
++
+ // The receive audio: the board's own AFSK receive path, else FM receive audio on the shared PCM stream (boards whose
+ // audio tap has AUDIO_TAP_FM_RX: 8 kHz, audio_mux.h)
+ static bool rx_by_board(void)
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -7054,9 +7054,9 @@
+ 	if (!aprs_rf_take(&sm->aprs_job, now_ms, false)) {
+ 		return;
+ 	}
+-#if CONFIG_APRS_RX
+-	aprs_rx_stop();
+-#endif
++	// The KISS receive copy stays open through the clear-channel wait: frames arriving while we
++	// wait queue normally, and the decoder's flag activity is the carrier hold. It stops at
++	// key-up (the OFF case below); the release path restarts it.
+ #if CONFIG_SCAN && CONFIG_DUAL_WATCH
+ 	if (dual_running(sm)) {
+ 		rx2_release(sm);	// the other receiver must be quiet while APRS has the transmitter
+@@ -7151,6 +7151,13 @@
+ 		    now_ms - sm->aprs_quiet_ms < APRS_TNC_HOLD_MS) {
+ 			return;
+ 		}
++#if CONFIG_APRS_RX
++		// The receiver hears a peer whose preamble does not open the squelch: hold off until
++		// the opening flags stop (KISS jobs; a host owns its retry timing).
++		if (!sm->aprs_job.fullduplex && sm->aprs_job.kiss && aprs_rx_carrier(now_ms)) {
++			return;
++		}
++#endif
+ 		sm->aprs_rand = sm->aprs_rand * 1103515245u + 12345u;
+ 		if ((sm->aprs_rand >> 24) > sm->aprs_job.persist) {
+ 			return;		// clear, but not our turn this slot
+@@ -7172,12 +7179,14 @@
+ 			(sm->aprs_job.narrow ? RADIO_BW_12K5 : RADIO_BW_25K);
+ 		uint8_t power = kiss ? sm->view.power : aprs_tx_power(sm->view.power);
+ 		const subtone_t *tone = kiss ? &sm->view.ch.tx_tone : &none;
++#if CONFIG_APRS_RX
++		aprs_rx_stop();		// key-up: our own burst must not reach the decoder
++#endif
+ #if CONFIG_KISS_GFSK_AIRTX
+ 		if (aprs_job_gfsk_air(sm)) {
+ 			// The air session lives in the chip's DMR set-up (air_take refuses outside it): switch
+ 			// the chip over, hand the FM receive copy's interrupt back, then open and prime. The
+ 			// release puts the chip back in FM before the receiver returns.
+-			aprs_rx_stop();
+ 			board.radio->set_mode(RADIO_MODE_DMR);
+ 			sm->board_mode = RADIO_MODE_DMR;
+ 			gfsk_air_chip_dmr = true;

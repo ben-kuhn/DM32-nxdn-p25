@@ -744,6 +744,10 @@ def main():
 		# FIFO's audio tone (the audio path distorts the MSK tone; 1 KiB frames fail on the peer).
 		# CONFIG_KISS_GFSK_AIRTX follows APRS_AFSK; build with =n to take the audio path again.
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk-airtx.patch', cwd=tree)
+		# The KISS receive copy stays open through the clear-channel wait (frames arriving while we
+		# wait queue normally) and a peer's preamble flags hold the key-up off even when the squelch
+		# does not open. The receive stop moves from job-take to key-up.
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-rx-carrier.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Pack the final generated UI assets, without dropping languages or visual styles.
 	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
