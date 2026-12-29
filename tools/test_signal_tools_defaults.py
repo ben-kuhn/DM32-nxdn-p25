@@ -97,11 +97,13 @@ class SignalToolsDefaultsTest(unittest.TestCase):
                 command = self.command("--variant", preset)
                 self.assertIn("CONFIG_MONITOR_SCAN=y", command)
                 self.assertIn("CONFIG_CW=y", command)
-                self.assertIn("CONFIG_SATELLITE_TLE=" + ("y" if preset == "full" else "n"), command)
+                # The fork keeps the satellite TLE store out of the full image: the KISS feature set
+                # needs the flash room (integration/current/kiss-*; --with satellite is the opt-in).
+                self.assertIn("CONFIG_SATELLITE_TLE=n", command)
 
-    def test_full_tle_keeps_voice_modes_and_the_dedicated_preset(self):
+    def test_full_keeps_voice_modes_and_the_lean_preset(self):
         full = self.command()
-        self.assertTrue({"CONFIG_SATELLITE_TLE=y", "CONFIG_M17=y", "CONFIG_DSTAR=y", "LTO=1"} <= full)
+        self.assertTrue({"CONFIG_SATELLITE_TLE=n", "CONFIG_M17=y", "CONFIG_DSTAR=y", "LTO=1"} <= full)
         self.assertIn("CONFIG_SATELLITE_TLE=n", self.command("--p25-phase2"))
         self.assertIn("CONFIG_SATELLITE_TLE=n", self.command("--without", "satellite"))
         lean = self.command("--with", "satellite")
