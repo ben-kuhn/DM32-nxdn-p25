@@ -740,6 +740,10 @@ def main():
 		# 2400/4800 PSK, 4800 GFSK, FX.25/IL2P/IL2P+CRC, and the speed/modulation/FEC selectors.
 		if not os.environ.get('NO_FEATURE'):
 			run('git', 'apply', '--binary', PATCH_DIR / 'kiss-speed-il2p.patch', cwd=tree)
+		# KISS GFSK 4800 transmit through the air session's 2-level GMSK profile instead of the prompt
+		# FIFO's audio tone (the audio path distorts the MSK tone; 1 KiB frames fail on the peer).
+		# CONFIG_KISS_GFSK_AIRTX follows APRS_AFSK; build with =n to take the audio path again.
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk-airtx.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Pack the final generated UI assets, without dropping languages or visual styles.
 	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
