@@ -395,13 +395,15 @@ compared byte for byte with the payload that was sent.
 | tncd unit suite | `go test ./...` in the `tncd` repository: AX.25 v2.2 SREJ recovery, delayed-ACK T2 auto-sizing, `resptime`, and mod-8 fallback window handling | Pass |
 | Dire Wolf internal-stack diagnostic | 10 KB PAT/Winlink transfer in both directions with Dire Wolf's own AX.25/AGWPE stack on the TS-2000 side (mod-128, XID, SREJ); 4800 8PSK, plain AX.25, maximum profile | Pass in both directions |
 | 10 KB PAT/Winlink RF matrix | 5 modems (1200 AFSK, 2400 QPSK-A, 2400 QPSK-B, 4800 8PSK, 4800 GFSK) × 4 FEC modes (plain, FX.25, IL2P, IL2P+CRC) × 2 profiles (common: paclen 128/window 3; max: paclen 1024/window 127), bidirectional | All combinations were exercised during development; remaining failures were fixed and rechecked. Final synced image passed both directions for common AFSK/plain, common QPSK-B/plain, max GFSK/plain, max GFSK/IL2P and max 8PSK/plain |
-| Direct 1 KiB raw-KISS frames | One 1024-byte information-field AX.25 frame sent directly over KISS in each direction for every modem/FEC combination | AFSK 1200 and both QPSK 2400 modes passed both directions for all FEC; 8PSK 4800 mostly passed with occasional single-shot DM-32UV→Dire Wolf timeouts; 4800 GFSK passed Dire Wolf→DM-32UV but timed out for DM-32UV→Dire Wolf 1 KiB frames |
+| Direct 1 KiB raw-KISS frames | One 1024-byte information-field AX.25 frame sent directly over KISS in each direction for every modem/FEC combination | AFSK 1200 and both QPSK 2400 modes passed both directions for all FEC; 8PSK 4800 mostly passed with occasional single-shot DM-32UV→Dire Wolf timeouts; 4800 GFSK passes both directions for all FEC on the air-session transmit path (the 446.5 MHz bench, 2026-12-29 build) |
 
 The final upstream-synced image was spot-checked on the five 10 KB
 combinations listed above rather than re-running the whole 40-combination
-sweep. GFSK connected-mode traffic at the normal frame sizes passed the
-10 KB matrix; the direct 1 KiB GFSK transmit direction remains marginal on
-this hardware path.
+sweep. GFSK transmits through the chip's 4FSK physical layer as two-level
+symbols (the air session's 4800-baud GMSK profile) instead of the prompt FIFO's
+audio tone, whose band-limited path distorted long frames; with that path the
+direct 1 KiB GFSK frames pass both directions and Dire Wolf decodes the signal
+byte-perfect. `CONFIG_KISS_GFSK_AIRTX=n` takes the audio path again.
 
 ## Credits
 
