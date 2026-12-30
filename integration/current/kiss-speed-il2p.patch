@@ -117,26 +117,44 @@ index b79365e..f9e3d23 100644
  #if CONFIG_AIR
  	.air = &hrc_air,		// the physical layer and the receive copy (modem-hrc7000.md 10)
 diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
-index 30ab0d6..687fae4 100644
 --- a/boards/dm32/freertos_board.h
 +++ b/boards/dm32/freertos_board.h
-@@ -12,9 +12,13 @@
- // 1 KB from 34, the talk permit before keying 0.5 KB from 33). The debug link's tasks view reports the least free since
- // start (tasks.heap_min_free)
- #if CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
--// Keep the full YSF image's LTO startup path inside the static stack margin.
--#define START_TASK_STACK        704
--#define configTOTAL_HEAP_SIZE   (32 * 1024 + 512 + 4 * (START_TASK_STACK - 640))
-+// The KISS TNC settings reach the codeplug read path from the KISS menu; the checker wants 2352 bytes for ui_task.
-+// The PSK receive branch runs in the radio task, so give it the same 832 words the reduced presets use.
-+// Keep the full YSF image's LTO startup path and the extra KISS/PSK stacks inside the static margin.
+@@ -35,4 +35,35 @@
+ #define UI_TASK_STACK_WORDS	688
+ #endif
+ 
++#if CONFIG_APRS_AFSK
++// The KISS modems and screens need stacks on top of the mode set's budget block: the ui_task's
++// KISS menu paths, the radio task's PSK receive branch and the deeper LTO startup. The reduced
++// presets set their own larger ui stack and keep it.
++#undef START_TASK_STACK
 +#define START_TASK_STACK        800
-+#define RADIO_TASK_STACK        832
++#ifdef UI_TASK_STACK_WORDS
++#ifdef DMR_TASK_STACK
++#undef configTOTAL_HEAP_SIZE
++#define configTOTAL_HEAP_SIZE   (32 * 1024 + 512 + 1280 + ((START_TASK_STACK - 704) + \
++                                (DMR_TASK_STACK - 512)) * 4)
++#else
++#undef configTOTAL_HEAP_SIZE
++#define configTOTAL_HEAP_SIZE   (32 * 1024 + 512 + 1280 + (START_TASK_STACK - 704) * 4)
++#endif
++#else
 +#define UI_TASK_STACK_WORDS     608
-+#define configTOTAL_HEAP_SIZE   (32 * 1024 + 512 + 4 * (START_TASK_STACK - 640) + 4 * (RADIO_TASK_STACK - 768) + 4 * (UI_TASK_STACK_WORDS - 504))
- #else
- // Smaller digital-mode sets can use larger task frames after LTO.
- // Add space for those stacks while keeping the same heap headroom.
++#ifdef RADIO_TASK_STACK
++#undef configTOTAL_HEAP_SIZE
++#define configTOTAL_HEAP_SIZE   (32 * 1024 + 512 + 4 * ((START_TASK_STACK - 640) + \
++                                (RADIO_TASK_STACK - 768) + (DMR_TASK_STACK - 512) + \
++                                (UI_TASK_STACK_WORDS - 504)))
++#else
++#define RADIO_TASK_STACK        832
++#undef configTOTAL_HEAP_SIZE
++#define configTOTAL_HEAP_SIZE   (32 * 1024 + 512 + 4 * ((START_TASK_STACK - 640) + \
++                                (RADIO_TASK_STACK - 768) + (UI_TASK_STACK_WORDS - 504)))
++#endif
++#endif
++#endif
++
+ #endif
 diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
 index b95b16c..33d6ef5 100644
 --- a/boards/dm32/radio_dm32.c

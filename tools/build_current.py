@@ -727,7 +727,12 @@ def main():
 		run('git', 'apply', '--binary', PATCH_DIR / 'extended-fm.patch', cwd=tree)
 	if args.extended_tx:
 		run('git', 'apply', '--binary', PATCH_DIR / 'extended-tx.patch', cwd=tree)
-	if args.p25_phase2:
+	# Upstream's Data RX/POCSAG tools and the fork's KISS patches are two implementations of the same
+	# upstream-era FM-audio and Tools changes: the KISS series carries the flat audio path, the upstream
+	# series the Data RX screen and POCSAG RIC entry, and applying both breaks ui_menus.c and the AFSK
+	# board wiring. The fork's images carry the KISS set, so the upstream pair applies only to the
+	# KISS-free builds (NO_KISS=1; the workflow's experimental P25 Phase 2 image is one).
+	if args.p25_phase2 and os.environ.get('NO_KISS'):
 		run('git', 'apply', '--binary', PATCH_DIR / 'data-rx.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'pocsag-ric.patch', cwd=tree)
 	# The transparent 1200 baud KISS TNC (Tools > KISS on USB): raw AX.25 on the current FM channel, KISS

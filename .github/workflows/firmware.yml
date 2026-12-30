@@ -73,6 +73,8 @@ jobs:
         run: python3 tools/build_current.py --jobs 4
 
       - name: Build and package experimental P25 Phase 2
+        env:
+          NO_KISS: "1"
         run: |
           TREE=build/p25-phase2
           python3 tools/build_current.py --tree "$TREE" --p25-phase2 --jobs 4
