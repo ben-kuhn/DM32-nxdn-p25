@@ -753,6 +753,10 @@ def main():
 		# wait queue normally) and a peer's preamble flags hold the key-up off even when the squelch
 		# does not open. The receive stop moves from job-take to key-up.
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-rx-carrier.patch', cwd=tree)
+		# The FM-keyed software modulator for 9600 GFSK (Phase 3): the chip's 4FSK PHY is fixed at
+		# 4800 sym/s, so the 9600 mode draws its signal through the SIG_CENTER bias register. Ported
+		# from PACKET/P (MIT). The mode wiring follows in kiss-gfsk9600.patch.
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600-softtx.patch', cwd=tree)
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Pack the final generated UI assets, without dropping languages or visual styles.
 	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
