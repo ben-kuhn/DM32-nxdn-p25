@@ -2326,3 +2326,21 @@ index e389b0e..89f16ea 100644
  #endif
  	{ "A symbol shows Person", "ok 6 " SIM_TOOLS_APRS SIM_APRS_UP_COMMENT " up", "",
  	  "focus=Symbol shows=Person aprs_sym=/[", 0, false },
+diff --git a/tests/host/uiSignalToolsTest.c b/tests/host/uiSignalToolsTest.c
+--- a/tests/host/uiSignalToolsTest.c
++++ b/tests/host/uiSignalToolsTest.c
+@@ -323,6 +323,13 @@ static void dtmf_power_test(const sim_geom_t *screen)
+ 	const ui_scr_def_t *tools = ui_scr[SCR_TOOLS];
+ 	ui_item_t item = {0};
+-	uint16_t row = tools->count() - 1u;
++	// The KISS TNC screen joins Tools after DTMF, so find the row by its label
++	uint16_t row = tools->count();
++	while (row > 0) {
++		--row;
++		tools->item(row, &item);
++		if (!strcmp(item.label, "DTMF"))
++			break;
++	}
+ 	tools->item(row, &item);
+ 	CHECK(!strcmp(item.label, "DTMF"));
+ 	tools->select(row, false);
