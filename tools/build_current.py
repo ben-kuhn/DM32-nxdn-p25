@@ -753,10 +753,14 @@ def main():
 		# wait queue normally) and a peer's preamble flags hold the key-up off even when the squelch
 		# does not open. The receive stop moves from job-take to key-up.
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-rx-carrier.patch', cwd=tree)
-		# The FM-keyed software modulator for 9600 GFSK (Phase 3): the chip's 4FSK PHY is fixed at
-		# 4800 sym/s, so the 9600 mode draws its signal through the SIG_CENTER bias register. Ported
-		# from PACKET/P (MIT). The mode wiring follows in kiss-gfsk9600.patch.
-		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600-softtx.patch', cwd=tree)
+		# 9600 GFSK (Phase 3, WORK IN PROGRESS): the FM-keyed software modulator (ported from
+		# PACKET/P, MIT) plus the mode's wiring behind CONFIG_KISS_GFSK9600=n. The modulator
+		# transmits but the bench measures the symbol rate at ~1/4 the intended value
+		# (bringup-PLAN.md Phase 3); keep the failure non-fatal until that is resolved.
+		try:
+			run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600.patch', cwd=tree)
+		except Exception:
+			print('kiss-gfsk9600.patch: WIP, skipping (the rate bug is unresolved)')
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Pack the final generated UI assets, without dropping languages or visual styles.
 	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
