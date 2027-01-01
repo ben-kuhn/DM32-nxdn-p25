@@ -208,9 +208,9 @@ Under **Tools → KISS on USB**:
 
 | Setting | What it does |
 |---|---|
-| **Speed** | `1200`, `2400` or `4800` baud. |
-| **Modulation** | The modes the speed can carry. `1200`: **AFSK** (Bell 202). `2400`: **QPSK-B** is V.26B (MFJ-2400/Direwolf `-J`) on 1800 Hz; **QPSK-A** is V.26A on 1500 Hz, the NinoTNC/QtSoundModem mode. `4800`: **8PSK** is V.27 on 1800 Hz; **GFSK** is the baseband RUH-4800 mode (Dire Wolf `-B 4800 -g`, NinoTNC mode 4). |
-| **FEC** | `Off` sends ordinary AX.25 HDLC. `FX.25` adds the standard FX.25 correlation tag and Reed–Solomon check bytes around an ordinary AX.25 frame. `IL2P` is plain IL2P (Dire Wolf). `IL2P+CRC` adds the standard trailing CRC and is the variant NinoTNC uses by default. The receiver accepts both plain and CRC IL2P, so `IL2P+CRC` talks to either reference TNC. |
+| **Speed** | `1200`, `2400`, `4800`, `9600` or `19200` baud. |
+| **Modulation** | The modes the speed can carry. `1200`: **AFSK** (Bell 202). `2400`: **QPSK-B** is V.26B (MFJ-2400/Direwolf `-J`) on 1800 Hz; **QPSK-A** is V.26A on 1500 Hz, the NinoTNC/QtSoundModem mode. `4800`: **8PSK** is V.27 on 1800 Hz; **GFSK** is the baseband RUH-4800 mode (Dire Wolf `-B 4800 -g`, NinoTNC mode 4). `9600`: **GFSK** is G3RUH (Dire Wolf `MODEM 9600`, NinoTNC mode 2); **C4FSK** is NinoTNC mode 3. `19200`: **C4FSK** is NinoTNC mode 1. |
+| **FEC** | `Off` sends ordinary AX.25 HDLC. `FX.25` adds the standard FX.25 correlation tag and Reed–Solomon check bytes around an ordinary AX.25 frame. `IL2P` is plain IL2P (Dire Wolf). `IL2P+CRC` adds the standard trailing CRC and is the variant NinoTNC uses by default. The receiver accepts both plain and CRC IL2P, so `IL2P+CRC` talks to either reference TNC. C4FSK is IL2P+CRC only (the FEC row is fixed there). |
 
 Both ends of a link must use the **same speed**, **modulation** and **FEC
 setting**. A 300 ms KISS TXDELAY preamble (the default) gives the 4800 timing
@@ -231,8 +231,10 @@ honest map, not a claim that every mode talks to both:
 | 4800 | V.27 8PSK | GFSK RUH-4800 | V.27 and GFSK |
 | 4800 GFSK RUH-4800 | yes (Dire Wolf/QtSM RUH) | yes | yes, on the air (Dire Wolf byte-perfect) |
 | 9600 GFSK (G3RUH) | yes (`MODEM 9600`) | yes | yes, on the air both directions (1 KiB suite all FECs, 10 KB connected PAT) |
+| 9600 C4FSK (NinoTNC mode 3) | no | yes (with pdn-soundmodem) | yes, on the air both directions (pdn-soundmodem: 144 B and 1016 B frames, both ways) |
+| 19200 C4FSK (NinoTNC mode 1) | no | yes (with pdn-soundmodem) | yes, on the air both directions (pdn-soundmodem: 144 B and 1016 B frames, both ways) |
 | FX.25 | yes | no | yes, with the standard NRZI |
-| 3600 QPSK, 19200 4FSK | no | yes | not implemented |
+| 3600 QPSK | no | yes | not implemented |
 
 **1200 AFSK AX.25** talks to both reference TNCs. **1200 IL2P** now does too:
 use `IL2P` for a plain-IL2P Dire Wolf and `IL2P+CRC` for NinoTNC's default; the
@@ -253,8 +255,7 @@ decodes Dire Wolf's 8 kHz AX.25, FX.25 and IL2P GFSK files, and Dire Wolf's
 `tests/host/gfskTest --decode ax25|il2p|fx25 recording.wav` for a 16-bit
 8 kHz capture. While receiving GFSK the radio turns off the FM voice band-pass
 (`FM_BANDWIDTH` bit 6) so the discriminator audio stays flat, and restores the
-channel's filter on leaving KISS or selecting another modulation. **On-air
-validation on the DM-32UV is still pending.**
+channel's filter on leaving KISS or selecting another modulation.
 
 **9600 G3RUH GFSK** runs the transmitter through the HR_C7000's two-point
 modulator: a timer interrupt draws the symbols into the `SIG_CENTER` bias at
@@ -274,6 +275,15 @@ FX.25 is kept for Dire Wolf compatibility. It is a single RS block, so a full
 AX.25, as Dire Wolf does. Plain AX.25 carries information fields up to 1024
 bytes; IL2P's payload limit is 1023 bytes, so use **FEC Off** for the largest
 frames.
+
+**C4FSK 9600 and 19200** are the four-level NinoTNC modes (3 and 1), IL2P+CRC
+only. 9600 uses 4800 symbols/s with ±2.5 kHz outer deviation; 19200 uses 9600
+symbols/s with ±5 kHz outer deviation (the second modulator assists above the
+bias byte's range). Dire Wolf has no C4FSK mode; interoperability was checked
+in both directions at both speeds against pdn-soundmodem (NinoTNC lineage),
+including 144-byte and 1016-byte frames. Because C4FSK carries IL2P+CRC only,
+its largest AX.25 frame is IL2P's 1023-byte payload (about 1007 bytes of
+information); use plain AX.25 or GFSK for 1 KiB information fields.
 
 The host program sets **TXDELAY**, **PERSIST**, **SLOTTIME** and **TXTAIL**
 through KISS. The defaults are fine for a first test.

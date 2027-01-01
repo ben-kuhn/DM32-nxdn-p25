@@ -781,6 +781,12 @@ def main():
 	# partial results behind when it fails, so it is not retried.
 	if not os.environ.get('NO_KISS') and (PATCH_DIR / 'kiss-gfsk9600.patch').exists():
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600.patch', cwd=tree)
+	# C4FSK 9600/19200 (Phase 4): NinoTNC modes 3 and 1 (four-level, BT 0.6, IL2P+CRC) on the same FM-keyed
+	# software modulator plus the second modulator for 19200's outer deviation, and the 4-level receiver
+	# (PACKET/P's pkt_gfsk.c, MIT). Behind CONFIG_KISS_C4FSK (follows KISS_GFSK9600). On air both ways at
+	# both speeds with pdn-soundmodem, 144-byte and 1016-byte frames.
+	if not os.environ.get('NO_KISS') and (PATCH_DIR / 'kiss-c4fsk.patch').exists():
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-c4fsk.patch', cwd=tree)
 	version = out('git', 'rev-parse', '--short=8', 'HEAD', cwd=ROOT)
 	git_time = out('git', 'log', '-1', '--format=%ct', 'HEAD', cwd=ROOT)
 	p25_phase2_options = ()
