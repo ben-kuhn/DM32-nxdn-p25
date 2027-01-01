@@ -1,0 +1,34 @@
+diff --git a/tools/languages/prepare.py b/tools/languages/prepare.py
+--- a/tools/languages/prepare.py
++++ b/tools/languages/prepare.py
+@@ -1,6 +1,7 @@
+ # SPDX-License-Identifier: GPL-3.0-or-later
+ """Prepare fresh, pinned source trees without resetting the user's checkouts."""
+ import importlib.util
++import os
+ from pathlib import Path
+ import subprocess
+ import sys
+@@ -46,6 +47,11 @@
+                 return run(*command, cwd=cwd)
+         upstream.run = before_make
+         saved = sys.argv
++        saved_kiss = os.environ.get('NO_KISS')
++        # The DM32 fork ships the KISS modem series in the full image only; its presets and the
++        # experimental Phase 2 image are built on the KISS-free profile (see firmware.yml).
++        if board == 'dm32' and base['variant'] != 'full':
++            os.environ['NO_KISS'] = '1'
+         try:
+             sys.argv = [str(upstream.__file__),'--tree',str(tree),'--jobs',str(jobs)]
+             if board == 'dm36':
+@@ -55,6 +61,10 @@
+             upstream.main()
+         finally:
+             sys.argv = saved
++            if saved_kiss is None:
++                os.environ.pop('NO_KISS', None)
++            else:
++                os.environ['NO_KISS'] = saved_kiss
+     else:
+         family = 'dm1701' if board == 'dm1701' else 'md9600'
+         upstream = load(root/'firmware'/family/'source/build.py')

@@ -41,7 +41,9 @@ jobs:
           sparse-checkout: tools/languages
           persist-credentials: false
       - name: Add DM32 labels introduced after the pinned language builder
-        run: git -C builder apply "$GITHUB_WORKSPACE/integration/dm32-language-labels.patch"
+        run: |
+          git -C builder apply "$GITHUB_WORKSPACE/integration/dm32-language-labels.patch"
+          git -C builder apply "$GITHUB_WORKSPACE/integration/dm32-language-presets.patch"
       - name: Pin the release and all its variants
         id: catalog
         env:
