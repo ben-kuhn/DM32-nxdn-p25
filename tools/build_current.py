@@ -774,12 +774,11 @@ def main():
 	# so direct make, release manifests and the mode presets all see the same audio path.
 	if args.tetra_board == 'dm32':
 		run('git', 'apply', '--binary', PATCH_DIR / 'voice-mic-agc.patch', cwd=tree)
-	# 9600 GFSK (Phase 3, TX working): the FM-keyed software modulator (ported from PACKET/P, MIT)
-	# plus the mode's wiring behind CONFIG_KISS_GFSK9600=n. TX verified on air at 9600 sym/s with
-	# Dire Wolf (byte-perfect 1 KiB suite, +/-2.95 kHz measured against the +/-3.0 kHz command);
-	# the RX side (the 24 kHz baseband tap) is not built yet, so the mode stays TX-first and the
-	# gate stays off for the release image. LAST in the series: it is regenerated against the full
-	# series state, and git apply leaves partial results behind when it fails, so it is not retried.
+	# 9600 GFSK (Phase 3): the FM-keyed software modulator (ported from PACKET/P, MIT) and the
+	# 24 kHz receive copy, behind CONFIG_KISS_GFSK9600 (follows APRS_AFSK). On air with Dire Wolf
+	# MODEM 9600: 1 KiB both directions on all four FECs, 10 KB connected PAT both ways (123 s).
+	# LAST in the series: it is regenerated against the full series state, and git apply leaves
+	# partial results behind when it fails, so it is not retried.
 	if not os.environ.get('NO_KISS') and (PATCH_DIR / 'kiss-gfsk9600.patch').exists():
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600.patch', cwd=tree)
 	version = out('git', 'rev-parse', '--short=8', 'HEAD', cwd=ROOT)

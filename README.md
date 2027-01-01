@@ -229,10 +229,10 @@ honest map, not a claim that every mode talks to both:
 | 1200 AFSK IL2P | yes, plain | yes, **IL2P+CRC** | yes: `IL2P` for Dire Wolf, `IL2P+CRC` for NinoTNC; the receiver accepts both, Type 0 and Type 1 headers |
 | 2400 QPSK | V.26A (`-j`) and V.26B (`-J`) | V.26A at 1500 Hz | both: `QPSK-B` is V.26B, `QPSK-A` is V.26A |
 | 4800 | V.27 8PSK | GFSK RUH-4800 | V.27 and GFSK |
-| 4800 GFSK RUH-4800 | yes (Dire Wolf/QtSM RUH) | yes | yes, offline verified; on-air pending |
-| 9600 G3RUH | yes | yes | no: the DM-32UV tap is 8 kHz, 0-3 kHz |
+| 4800 GFSK RUH-4800 | yes (Dire Wolf/QtSM RUH) | yes | yes, on the air (Dire Wolf byte-perfect) |
+| 9600 GFSK (G3RUH) | yes (`MODEM 9600`) | yes | yes, on the air both directions (1 KiB suite all FECs, 10 KB connected PAT) |
 | FX.25 | yes | no | yes, with the standard NRZI |
-| 3600 QPSK, 9600 GFSK, 19200 4FSK | no | yes | not implemented |
+| 3600 QPSK, 19200 4FSK | no | yes | not implemented |
 
 **1200 AFSK AX.25** talks to both reference TNCs. **1200 IL2P** now does too:
 use `IL2P` for a plain-IL2P Dire Wolf and `IL2P+CRC` for NinoTNC's default; the
@@ -256,7 +256,18 @@ decodes Dire Wolf's 8 kHz AX.25, FX.25 and IL2P GFSK files, and Dire Wolf's
 channel's filter on leaving KISS or selecting another modulation. **On-air
 validation on the DM-32UV is still pending.**
 
-**9600 G3RUH** is a hardware limit: the tap cannot pass its 4.8 kHz baseband.
+**9600 G3RUH GFSK** runs the transmitter through the HR_C7000's two-point
+modulator: a timer interrupt draws the symbols into the `SIG_CENTER` bias at
+9600 symbols/s (+/-3 kHz outer, Gaussian BT 0.5) while the radio is keyed in
+plain FM with the microphone routed off (the modulator is ported from
+PACKET/P under MIT). The receiver switches the FM receive copy to 24 kHz
+through `CLK_MGR`'s 32 kHz divider and runs the GFSK demodulator with 2.5
+samples a bit. The bias step is the radio's VCO gain, calibrated per unit on
+air (`KISS_SOFTTX_HZ_X10` in `platform/hrc7000/kiss_softtx.h`; this radio
+measured ~33 Hz a step). With Dire Wolf at `MODEM 9600` the 1 KiB raw-KISS
+frames pass both directions on all four FEC modes, and the 10 KB PAT/Winlink
+connected transfer passes both directions (123 s on the 446.5 MHz bench,
+2026-01-01).
 
 FX.25 is kept for Dire Wolf compatibility. It is a single RS block, so a full
 256-byte-information AX.25 frame does not fit; the radio falls back to plain
@@ -394,8 +405,8 @@ compared byte for byte with the payload that was sent.
 | Build and stack check | `python3 tools/build_current.py` prepares the pinned source, applies the fork patches, builds the DM-32UV image and runs the firmware stack checker | Pass |
 | tncd unit suite | `go test ./...` in the `tncd` repository: AX.25 v2.2 SREJ recovery, delayed-ACK T2 auto-sizing, `resptime`, and mod-8 fallback window handling | Pass |
 | Dire Wolf internal-stack diagnostic | 10 KB PAT/Winlink transfer in both directions with Dire Wolf's own AX.25/AGWPE stack on the TS-2000 side (mod-128, XID, SREJ); 4800 8PSK, plain AX.25, maximum profile | Pass in both directions |
-| 10 KB PAT/Winlink RF matrix | 5 modems (1200 AFSK, 2400 QPSK-A, 2400 QPSK-B, 4800 8PSK, 4800 GFSK) × 4 FEC modes (plain, FX.25, IL2P, IL2P+CRC) × 2 profiles (common: paclen 128/window 3; max: paclen 1024/window 127), bidirectional | All combinations were exercised during development; remaining failures were fixed and rechecked. Final synced image passed both directions for common AFSK/plain, common QPSK-B/plain, max GFSK/plain, max GFSK/IL2P and max 8PSK/plain |
-| Direct 1 KiB raw-KISS frames | One 1024-byte information-field AX.25 frame sent directly over KISS in each direction for every modem/FEC combination | AFSK 1200 and both QPSK 2400 modes passed both directions for all FEC; 8PSK 4800 mostly passed with occasional single-shot DM-32UV→Dire Wolf timeouts; 4800 GFSK passes both directions for all FEC on the air-session transmit path (the 446.5 MHz bench, 2026-12-29 build) |
+| 10 KB PAT/Winlink RF matrix | 6 modems (1200 AFSK, 2400 QPSK-A, 2400 QPSK-B, 4800 8PSK, 4800 GFSK, 9600 GFSK) × 4 FEC modes (plain, FX.25, IL2P, IL2P+CRC) × 2 profiles (common: paclen 128/window 3; max: paclen 1024/window 127), bidirectional | All combinations were exercised during development; remaining failures were fixed and rechecked. Final synced image passed both directions for common AFSK/plain, common QPSK-B/plain, max GFSK/plain, max GFSK/IL2P and max 8PSK/plain. 9600 GFSK passes both directions on both profiles (max 122.8 s, common 218.7 s on the 446.5 MHz bench, 2026-01-01) |
+| Direct 1 KiB raw-KISS frames | One 1024-byte information-field AX.25 frame sent directly over KISS in each direction for every modem/FEC combination | AFSK 1200 and both QPSK 2400 modes passed both directions for all FEC; 8PSK 4800 mostly passed with occasional single-shot DM-32UV→Dire Wolf timeouts (the long 1 KiB 8PSK frame also fails to decode; a short frame decodes); 4800 GFSK passes both directions for all FEC on the air-session transmit path; 9600 GFSK passes both directions for all FEC (the 446.5 MHz bench, 2026-01-01 build) |
 
 The final upstream-synced image was spot-checked on the five 10 KB
 combinations listed above rather than re-running the whole 40-combination
@@ -404,6 +415,14 @@ symbols (the air session's 4800-baud GMSK profile) instead of the prompt FIFO's
 audio tone, whose band-limited path distorted long frames; with that path the
 direct 1 KiB GFSK frames pass both directions and Dire Wolf decodes the signal
 byte-perfect. `CONFIG_KISS_GFSK_AIRTX=n` takes the audio path again.
+
+9600 GFSK is the software modulator on the SIG_CENTER bias (`kiss_softtx.c`,
+ported from PACKET/P, MIT) with the receiver on the 24 kHz FM receive copy
+(`CONFIG_KISS_GFSK9600`, on with APRS_AFSK like the 4800 air path). The
+connected-mode turnaround needs the receiver open during the clear-channel
+wait and a 200 ms carrier hold after the peer's burst: a PTT-switched peer
+(the TS-2000 over CAT) needs about 150 ms to turn around, and keying straight
+after its burst lost every reply until the hold covered it.
 
 ## Credits
 

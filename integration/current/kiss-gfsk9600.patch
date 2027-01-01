@@ -1,17 +1,18 @@
 diff --git a/config/features.mk b/config/features.mk
 --- a/config/features.mk
 +++ b/config/features.mk
-@@ -314,6 +314,9 @@
+@@ -314,6 +314,10 @@
  # audio tone (needs APRS_AFSK and the board's air provider; core/aprs/gfsk_air.c). The audio path
  # distorts the MSK tone: 1 KiB single-shot frames fail on the peer (bringup-PLAN.md Phase 0/1).
  CONFIG_KISS_GFSK_AIRTX ?= $(if $(filter y,$(CONFIG_APRS_AFSK)),y,n)
-+# KISS GFSK 9600 (G3RUH rate): TX through the FM-keyed software modulator (kiss_softtx.c); the RX
-+# side needs the 24 kHz baseband tap and is not built yet, so the mode is TX-first and off by default.
-+CONFIG_KISS_GFSK9600 ?= n
++# KISS GFSK 9600 (G3RUH rate): the FM-keyed software modulator on the SIG_CENTER bias (kiss_softtx.c)
++# and the receiver on the FM receive copy at 24 kHz (CLK_MGR's 32 kHz divider, core/aprs/gfsk.c). Like
++# KISS_GFSK_AIRTX it follows APRS_AFSK; off saves the flash/RAM on builds without the modem.
++CONFIG_KISS_GFSK9600 ?= $(if $(filter y,$(CONFIG_APRS_AFSK)),y,n)
  # APRS over DMR: positions as LRRP or UDT reports to a gateway ID (core/aprs/aprs_dmr.c; needs APRS and DMR). It builds
  # the DMR data service by itself
  CONFIG_APRS_DMR ?= $(if $(and $(filter y,$(CONFIG_APRS)),$(filter y,$(CONFIG_DMR))),y,n)
-@@ -382,7 +385,7 @@
+@@ -382,7 +386,7 @@
  CONFIG_GPS_UTM ?= $(CONFIG_GPS_SKY)
  
  
@@ -20,23 +21,115 @@ diff --git a/config/features.mk b/config/features.mk
  	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
  	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR AIR_RAW UI_KAWAII MDC1200
  
-diff --git a/core/aprs/gfsk.h b/core/aprs/gfsk.h
---- a/core/aprs/gfsk.h
-+++ b/core/aprs/gfsk.h
-@@ -19,7 +19,8 @@
- #define GFSK_BAUD	4800u
- #define GFSK_CARRIER_HZ	2400u
- #define GFSK_RATE	8000u
--#define GFSK_MODEM_CODE	4u		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code		// the radio's FM tap rate
-+#define GFSK_MODEM_CODE	4u
-+#define GFSK9600_MODEM_CODE	5u	// the FM-keyed software modulator at 9600 sym/s (kiss_softtx.c)		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code		// the radio's FM tap rate
- #define GFSK_BLOCK_SAMPLES	80u	// 80 samples = 48 bits at 4800 baud
- #define GFSK_BLOCK_BITS		48u
- #define GFSK_PHASES		32u
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
-@@ -1425,7 +1425,15 @@
+@@ -1148,19 +1148,21 @@
+ 			aprs_s.rx_peak = m;
+ 		}
+ 	}
+-	uint8_t dcd_before = aprs_s.rx_psk || aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK ?
+-				     aprs_s.psk_hdlc.flags : aprs_s.demod.path[0].hdlc.flags;
+ 	if (aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK)
+ 		gfsk_demod(&aprs_s.gfsk, s, n);
+ 	else if (aprs_s.rx_psk)
+ 		psk_demod(&aprs_s.psk, s, n);
+ 	else
+ 		afsk_demod(&aprs_s.demod, s, n);
+-	// A peer's preamble opens flags continuously: the decoder's flag counter moving is the
+-	// channel-carrier signal the FSM's clear-channel check uses while the squelch may not
+-	// (a full-deviation carrier can read as noise to it; bringup-PLAN.md Phase 2).
+-	if ((aprs_s.rx_psk || aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK ?
+-			     aprs_s.psk_hdlc.flags : aprs_s.demod.path[0].hdlc.flags) != dcd_before) {
++	// A peer's burst opens with at least two consecutive flags: the HDLC decoder's in-frame state with
++	// flags >= 2 holds through the frame and its tail flags until the line idles (seven ones clear it).
++	// That is the channel-carrier signal the FSM's clear-channel check uses while the squelch may not
++	// open (a full-deviation carrier can read as noise to it; bringup-PLAN.md Phase 2). Watching the
++	// flag counter *change* only caught the first two opening flags, so a longer burst read clear
++	// mid-way and the radio keyed over it.
++	const hdlc_dec_t *dcd = aprs_s.rx_psk || aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK ?
++				&aprs_s.psk_hdlc : &aprs_s.demod.path[0].hdlc;
++	if (dcd->in_frame && dcd->flags >= 2u) {
+ 		aprs_s.rx_flags_ms = now_ms != 0 ? now_ms : 1;
+ 	}
+ #if CONFIG_DUAL_WATCH
+@@ -1177,7 +1179,10 @@
+ #endif
+ }
+ 
+-#define APRS_RX_CARRIER_HOLD_MS	40u	// the channel-carrier hold after the last opening flag
++// The channel-carrier hold after the decoder's last flag/in-frame activity: a peer that just finished
++// transmitting needs time to turn its receiver around (PTT release and RF switch: measured ~100-150 ms
++// on the TS-2000, PTT over CAT), so keying 40 ms after its burst loses the whole first frame of a reply.
++#define APRS_RX_CARRIER_HOLD_MS	200u
+ 
+ // The KISS receiver hears a peer right now: its preamble's opening flags arrived within the hold window
+ // (the receive copy is open through the clear-channel wait; bringup-PLAN.md Phase 2)
+@@ -1246,6 +1251,10 @@
+ 	bool psk = mod == SETTINGS_KISS_MOD_QPSK_A || mod == SETTINGS_KISS_MOD_QPSK_B ||
+ 		   mod == SETTINGS_KISS_MOD_8PSK;
+ 	bool gfsk = mod == SETTINGS_KISS_MOD_GFSK;
++#if CONFIG_KISS_GFSK9600
++	// The KISS speed's third slot with GFSK: the 9600 GFSK receiver on the board's faster receive copy
++	bool gfsk9600 = gfsk && speed == 3;
++#endif
+ 	uint8_t psk_speed = mod == SETTINGS_KISS_MOD_QPSK_A ? 3 : mod == SETTINGS_KISS_MOD_QPSK_B ? 1 : 2;
+ 	if (il2p && aprs_s.rx_running)
+ 		il2p_rec_tick(&aprs_s.il2p, now_ms);	// release a plain frame that has no CRC trailer
+@@ -1271,6 +1280,11 @@
+ 			UNLOCK();
+ 		}
+ 		uint32_t rate = own ? h->rx_rate_hz : 8000u;
++#if CONFIG_KISS_GFSK9600
++		// 9600 GFSK: the FM receive copy at 24 kHz (CLK_MGR's 32 kHz divider), when the board can give it
++		if (own && gfsk9600 && h->rx_start_at != NULL && h->rx_rate_max_hz >= GFSK9600_RATE)
++			rate = GFSK9600_RATE;
++#endif
+ 		hdlc_dec_init(&aprs_s.psk_hdlc);	// plain AX.25, or the FEC fallback decoder
+ 		if (psk) {
+ 			psk_demod_init(&aprs_s.psk, rate, psk_speed,
+@@ -1278,10 +1292,10 @@
+ 			aprs_s.rx_running = true;
+ 		} else if (gfsk) {
+ 			// AX.25/FX.25 carry the G3RUH scrambler (the FX.25/HDLC layer still does NRZI);
+-			// IL2P is raw. The demodulator is designed for the 8 kHz FM tap.
++			// IL2P is raw. 4800 baud on the 8 kHz FM tap, 9600 on the board's 24 kHz copy.
+ 			gfsk_demod_init(&aprs_s.gfsk, rate, !il2p,
+ 				il2p ? gfsk_il2p_bit : fx25 ? fx25_bit : psk_hdlc_bit, NULL);
+-			aprs_s.rx_running = rate == GFSK_RATE;
++			aprs_s.rx_running = rate == GFSK_RATE || rate == GFSK9600_RATE;
+ 		} else {
+ 			aprs_s.rx_running = il2p ? afsk_demod_init_raw(&aprs_s.demod, rate, il2p_bit, NULL) :
+ 				fx25 ? afsk_demod_init_raw(&aprs_s.demod, rate, fx25_bit, NULL) :
+@@ -1296,7 +1310,8 @@
+ 		else if (fx25)
+ 			fx25_rec_init(&aprs_s.fx25, demod_frame, NULL);
+ 		if (aprs_s.rx_running && own) {
+-			aprs_s.rx_running = h->rx_start();
++			aprs_s.rx_running = rate == h->rx_rate_hz || h->rx_start_at == NULL ?
++						   h->rx_start() : h->rx_start_at(rate);
+ 			aprs_s.rx_retry_wait = !aprs_s.rx_running;
+ 			if (!aprs_s.rx_running) {
+ 				aprs_s.rx_start_fails++;
+@@ -1351,12 +1366,17 @@
+ 
+ void aprs_rx_stats(aprs_rx_stats_t *out)
+ {
++	const hdlc_dec_t *dcd = aprs_s.rx_psk || aprs_s.rx_mod == SETTINGS_KISS_MOD_GFSK ?
++				&aprs_s.psk_hdlc : &aprs_s.demod.path[0].hdlc;
+ 	out->peak = aprs_s.rx_peak;
+ 	out->bits = aprs_s.demod.bits;
+ 	out->frames = aprs_s.demod.frames;
+ 	out->fcs_errors = afsk_demod_fcs_errors(&aprs_s.demod);
+ 	out->aborts = afsk_demod_aborts(&aprs_s.demod);
+ 	out->start_fails = aprs_s.rx_start_fails;
++	out->rx_flags_ms = aprs_s.rx_flags_ms;
++	out->dcd_flags = dcd->flags;
++	out->dcd_in_frame = dcd->in_frame ? 1u : 0u;
+ }
+ #endif
+ 
+@@ -1425,7 +1445,15 @@
  		   mod == SETTINGS_KISS_MOD_8PSK;
  	bool gfsk = mod == SETTINGS_KISS_MOD_GFSK;
  	uint8_t psk_speed = mod == SETTINGS_KISS_MOD_QPSK_A ? 3 : mod == SETTINGS_KISS_MOD_QPSK_B ? 1 : 2;
@@ -52,7 +145,7 @@ diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
  	if (kiss && fec != 0) {
  		// FEC framing: the radio wraps the AX.25 frame and hands the bits to the selected modem
  		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
-@@ -1551,6 +1559,9 @@
+@@ -1551,6 +1579,9 @@
  			job->nbits = (uint16_t)nbits;
  			job->kiss = true;
  			job->kiss_speed = modem;
@@ -62,7 +155,7 @@ diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
  			job->kiss_fec = fec;
  			job->fullduplex = aprs_s.tnc_fullduplex;
  			job->persist = aprs_s.tnc_persist;
-@@ -1643,6 +1654,9 @@
+@@ -1643,6 +1674,9 @@
  	job->nbits = (uint16_t)e.nbits;
  	job->kiss = kiss;
  	job->kiss_speed = modem;
@@ -72,6 +165,336 @@ diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
  	job->kiss_fec = 0;
  	job->fullduplex = kiss && aprs_s.tnc_fullduplex;
  	job->persist = kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+--- a/core/aprs/aprs.h
++++ b/core/aprs/aprs.h
+@@ -217,6 +217,8 @@
+ typedef struct {
+ 	uint16_t peak;
+ 	uint32_t bits, frames, fcs_errors, aborts, start_fails;
++	uint32_t rx_flags_ms;	// the last channel-carrier (decoder in-frame) activity
++	uint8_t dcd_flags, dcd_in_frame;
+ } aprs_rx_stats_t;
+ void aprs_rx_stats(aprs_rx_stats_t *out);
+ #define APRS_SCOPE_SAMPLES 32u	// the scope screen's window; smaller for the DM32 RAM budget
+diff --git a/core/aprs/gfsk.c b/core/aprs/gfsk.c
+--- a/core/aprs/gfsk.c
++++ b/core/aprs/gfsk.c
+@@ -87,10 +87,13 @@
+ 
+ // 7-tap low-pass, 3 kHz cutoff at 8 kHz, Hann window, Q12. The radio's discriminator tap is 0-3 kHz.
+ static const int16_t lp[7] = { 45, -327, 789, 3081, 789, -327, 45 };
+-
+-#define GFSK_BIT_Q16	((int32_t)(((uint64_t)GFSK_RATE << 16) / GFSK_BAUD))
+-
+-// Linear interpolation in the current 80-sample block, with look = sample 80 as the right neighbour when a
++#if CONFIG_KISS_GFSK9600
++// 15-tap low-pass, 7 kHz cutoff at 24 kHz, Hann window, Q12: flat through the 9600 GFSK spectrum (the chip's copy
++// filter already rolls off near 6-8 kHz; this only trims what is above the data).
++static const int16_t lp9600[15] = { 0, -11, 13, 110, -188, -265, 1197, 2384, 1197, -265, -188, 110, 13, -11, 0 };
++#endif
++
++// Linear interpolation in the current block, with look = the sample after the block as the right neighbour when a
+ // sample time falls in the last sample interval.
+ static int32_t sample_at(const gfsk_demod_t *d, int16_t look, int32_t t_q16)
+ {
+@@ -98,63 +101,80 @@
+ 	uint32_t f = (uint32_t)t_q16 & 0xffffu;
+ 	if (k < 0) {
+ 		// Only one sample before the block can be reached: the timing correction is at most half a bit
+-		// (5/6 sample). Interpolate between the last sample of the previous block and buf[0].
++		// (5/6 sample at 8 kHz, 5/4 at 24 kHz). Interpolate between the last sample of the previous block
++		// and buf[0].
+ 		int32_t a = d->prev_last, c = d->buf[0];
+ 		return a + (int32_t)(((int64_t)(c - a) * f) >> 16);
+ 	}
+-	if (k >= (int32_t)GFSK_BLOCK_SAMPLES)
++	if (k >= (int32_t)d->block)
+ 		return look;
+ 	int32_t a = d->buf[k];
+-	int32_t c = k + 1 < (int32_t)GFSK_BLOCK_SAMPLES ? d->buf[k + 1] : look;
++	int32_t c = k + 1 < (int32_t)d->block ? d->buf[k + 1] : look;
+ 	return a + (int32_t)(((int64_t)(c - a) * f) >> 16);
+ }
+ 
+ void gfsk_demod_init(gfsk_demod_t *d, uint32_t rate, bool scramble, gfsk_bit_fn fn, void *ctx)
+ {
+ 	memset(d, 0, sizeof *d);
+-	d->rate = rate;
+ 	d->scramble = scramble;
+ 	d->fn = fn;
+ 	d->ctx = ctx;
++	uint32_t baud = GFSK_BAUD;
++#if CONFIG_KISS_GFSK9600
++	if (rate == GFSK9600_RATE) {
++		baud = GFSK9600_BAUD;
++		d->lp = lp9600;
++		d->lp_n = (uint8_t)(sizeof lp9600 / sizeof lp9600[0]);
++		d->dc_shift = 9;
++	} else
++#endif
++	{
++		rate = GFSK_RATE;	// the 4800 geometry (also the WAV decoder's other sample rates)
++		d->lp = lp;
++		d->lp_n = (uint8_t)(sizeof lp / sizeof lp[0]);
++		d->dc_shift = 8;
++	}
++	d->rate = rate;
++	d->block = (uint16_t)(rate / 100u);			// 10 ms
++	d->block_bits = (uint16_t)((uint32_t)d->block * baud / rate);	// 48 at 8 kHz / 4800, 96 at 24 kHz / 9600
++	d->bit_q16 = (int32_t)(((uint64_t)rate << 16) / baud);
+ }
+ 
+ static void process_block(gfsk_demod_t *d, int16_t look)
+ {
+-	int64_t score[GFSK_PHASES];
+ 	int best_j = 0;
+ 	int64_t best = -1;
+ 	for (uint32_t j = 0; j < GFSK_PHASES; j++) {
+-		int32_t ph = (int32_t)(((uint64_t)j * GFSK_BIT_Q16) / GFSK_PHASES);
++		int32_t ph = (int32_t)(((uint64_t)j * (uint32_t)d->bit_q16) / GFSK_PHASES);
+ 		int64_t s = 0;
+-		for (uint32_t m = 0; m < GFSK_BLOCK_BITS; m++) {
+-			int32_t v = sample_at(d, look, ph + (int32_t)(m * GFSK_BIT_Q16));
++		for (uint32_t m = 0; m < d->block_bits; m++) {
++			int32_t v = sample_at(d, look, ph + (int32_t)(m * (uint32_t)d->bit_q16));
+ 			s += v < 0 ? -v : v;
+ 		}
+-		score[j] = s;
+ 		if (s > best) {
+ 			best = s;
+ 			best_j = (int)j;
+ 		}
+ 	}
+-	int32_t best_ph = (int32_t)(((uint64_t)best_j * GFSK_BIT_Q16) / GFSK_PHASES);
++	int32_t best_ph = (int32_t)(((uint64_t)best_j * (uint32_t)d->bit_q16) / GFSK_PHASES);
+ 	if (!d->have_phase) {
+ 		d->phase = best_ph;
+ 		d->have_phase = true;
+ 	} else {
+-		int32_t old_ph = d->phase % GFSK_BIT_Q16;
++		int32_t old_ph = d->phase % d->bit_q16;
+ 		if (old_ph < 0)
+-			old_ph += GFSK_BIT_Q16;
++			old_ph += d->bit_q16;
+ 		int32_t diff = best_ph - old_ph;
+-		if (diff > GFSK_BIT_Q16 / 2)
+-			diff -= GFSK_BIT_Q16;
+-		else if (diff < -GFSK_BIT_Q16 / 2)
+-			diff += GFSK_BIT_Q16;
++		if (diff > d->bit_q16 / 2)
++			diff -= d->bit_q16;
++		else if (diff < -d->bit_q16 / 2)
++			diff += d->bit_q16;
+ 		d->phase += diff;
+ 	}
+-	// Keep the sample grid continuous across blocks: output every sample time in [0, 80) from the grid starting
++	// Keep the sample grid continuous across blocks: output every sample time in [0, block) from the grid starting
+ 	// at d->phase (d->phase is the next output sample time, relative to this block). A timing correction of up to
+ 	// half a bit can put that first time slightly before the block, into prev_last's last interval.
+-	const int32_t block_end = (int32_t)(GFSK_BLOCK_SAMPLES * 65536u);
++	const int32_t block_end = (int32_t)(d->block * 65536u);
+ 	while (d->phase < block_end) {
+ 		int32_t v = sample_at(d, look, d->phase);
+ 		bool b = v > 0;
+@@ -165,7 +185,7 @@
+ 		}
+ 		if (d->fn != NULL)
+ 			d->fn(b, d->ctx);
+-		d->phase += GFSK_BIT_Q16;
++		d->phase += d->bit_q16;
+ 	}
+ 	d->phase -= block_end;
+ }
+@@ -177,28 +197,28 @@
+ 		d->hist[d->hpos] = x;
+ 		int32_t y = 0;
+ 		uint16_t idx = d->hpos;
+-		for (int j = 0; j < 7; j++) {
+-			y += (d->hist[idx] * lp[j]) >> 12;
+-			idx = idx != 0 ? (uint16_t)(idx - 1u) : 6u;
+-		}
+-		if (++d->hpos >= 7)
++		for (int j = 0; j < d->lp_n; j++) {
++			y += (d->hist[idx] * d->lp[j]) >> 12;
++			idx = idx != 0 ? (uint16_t)(idx - 1u) : (uint16_t)(d->lp_n - 1u);
++		}
++		if (++d->hpos >= d->lp_n)
+ 			d->hpos = 0;
+ 
+-		// Remove the FM audio's DC offset. The cutoff is far below the 4800 baud
++		// Remove the FM audio's DC offset. The cutoff is far below the 4800/9600 baud
+ 		// waveform, so a run of equal bits still keeps its level.
+-		d->dc += (y - d->dc) >> 8;
++		d->dc += (y - d->dc) >> d->dc_shift;
+ 		y -= d->dc;
+ 		if (y > 32767)
+ 			y = 32767;
+ 		else if (y < -32768)
+ 			y = -32768;
+-		if (d->fill < GFSK_BLOCK_SAMPLES) {
++		if (d->fill < d->block) {
+ 			d->buf[d->fill++] = (int16_t)y;
+ 		} else {
+-			// d->buf holds the current 80-sample block and y is sample 80: process with it as the right neighbour,
+-			// then start the next block with it.
++			// d->buf holds the current block and y is the sample after it: process with it as the right
++			// neighbour, then start the next block with it.
+ 			process_block(d, (int16_t)y);
+-			d->prev_last = d->buf[GFSK_BLOCK_SAMPLES - 1];
++			d->prev_last = d->buf[d->block - 1];
+ 			d->buf[0] = (int16_t)y;
+ 			d->fill = 1;
+ 		}
+diff --git a/core/aprs/gfsk.h b/core/aprs/gfsk.h
+--- a/core/aprs/gfsk.h
++++ b/core/aprs/gfsk.h
+@@ -15,14 +15,26 @@
+ #include <stdint.h>
+ #include <stdbool.h>
+ #include <stddef.h>
++#include "config.h"
+ 
+ #define GFSK_BAUD	4800u
+ #define GFSK_CARRIER_HZ	2400u
+ #define GFSK_RATE	8000u
+-#define GFSK_MODEM_CODE	4u		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code		// the radio's FM tap rate
++#define GFSK9600_BAUD	9600u		// G3RUH 9600: 2-level direct FSK (the FM-keyed software modulator)
++#define GFSK9600_RATE	24000u		// the faster FM receive copy (CLK_MGR 32 kHz divider)
++#define GFSK_MODEM_CODE	4u		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code
++#define GFSK9600_MODEM_CODE	5u	// the FM-keyed software modulator at 9600 sym/s (kiss_softtx.c)
+ #define GFSK_BLOCK_SAMPLES	80u	// 80 samples = 48 bits at 4800 baud
+ #define GFSK_BLOCK_BITS		48u
++#define GFSK9600_BLOCK_SAMPLES	240u	// 10 ms at 24 kHz = 96 bits at 9600 baud
+ #define GFSK_PHASES		32u
++#if CONFIG_KISS_GFSK9600
++#define GFSK_BLOCK_MAX		240u
++#define GFSK_LP_MAX		15u
++#else
++#define GFSK_BLOCK_MAX		80u
++#define GFSK_LP_MAX		7u
++#endif
+ 
+ typedef struct {
+ 	uint32_t rate;
+@@ -48,11 +60,17 @@
+ typedef void (*gfsk_bit_fn)(bool bit, void *ctx);
+ 
+ typedef struct {
+-	uint32_t rate;
+-	int32_t hist[7];
++	uint32_t rate;		// sample rate: GFSK_RATE (4800 baud) or GFSK9600_RATE (9600 baud)
++	const int16_t *lp;	// low-pass taps, Q12 (the discriminator tap's band)
++	uint8_t lp_n;
++	int32_t hist[GFSK_LP_MAX];
+ 	uint8_t hpos;
+ 	int32_t dc;		// slow DC tracker
+-	int16_t buf[GFSK_BLOCK_SAMPLES];
++	uint8_t dc_shift;
++	int16_t buf[GFSK_BLOCK_MAX];	// the current block: rate / 100 samples (10 ms)
++	uint16_t block;		// samples per block
++	uint16_t block_bits;	// bits per block
++	int32_t bit_q16;	// samples per bit, Q16
+ 	int16_t prev_last;	// last sample of the previous block (for interpolation before this block)
+ 	uint8_t fill;
+ 	int32_t phase;		// next output sample time within the block, Q16 samples
+diff --git a/core/config.h b/core/config.h
+--- a/core/config.h
++++ b/core/config.h
+@@ -354,6 +354,10 @@
+ #ifndef CONFIG_APRS_RX
+ #define CONFIG_APRS_RX			CONFIG_APRS_AFSK
+ #endif
++// KISS GFSK 9600 (the FM-keyed software modulator and the 24 kHz receive copy): off unless built in
++#ifndef CONFIG_KISS_GFSK9600
++#define CONFIG_KISS_GFSK9600		0
++#endif
+ #ifndef CONFIG_APRS_IGATE
+ #define CONFIG_APRS_IGATE		(CONFIG_APRS_RX && CONFIG_HOSTLINK)
+ #endif
+diff --git a/core/debuglink/debuglink_aprs.c b/core/debuglink/debuglink_aprs.c
+--- a/core/debuglink/debuglink_aprs.c
++++ b/core/debuglink/debuglink_aprs.c
+@@ -96,6 +96,8 @@
+ 	dl_text(t, "aprs.rx_peak=%u\naprs.rx_bits=%u\naprs.rx_hdlc_frames=%u\naprs.rx_fcs_errors=%u\naprs.rx_aborts=%u\n"
+ 		"aprs.rx_start_fails=%u\n", rs.peak, (unsigned)rs.bits, (unsigned)rs.frames, (unsigned)rs.fcs_errors,
+ 		(unsigned)rs.aborts, (unsigned)rs.start_fails);
++	dl_text(t, "aprs.dcd_age=%u\naprs.dcd_flags=%u\naprs.dcd_in_frame=%u\n",
++		(unsigned)(hal_millis() - rs.rx_flags_ms), (unsigned)rs.dcd_flags, (unsigned)rs.dcd_in_frame);
+ 	aprs_msg_t m;	// the newest message received (the inbox is small: its count stops at full)
+ 	if (aprs_msg_peek(0, &m)) {
+ 		dl_text_kv_str(t, "aprs.msg_from", m.from);
+diff --git a/core/debuglink/debuglink.h b/core/debuglink/debuglink.h
+--- a/core/debuglink/debuglink.h
++++ b/core/debuglink/debuglink.h
+@@ -63,6 +63,7 @@
+ 	DL_VIEW_NXDN_TRUNK,	// NXDN Type-C CAC and grant follower
+ 	DL_VIEW_M17,		// M17 on the channel: the call, the CAN, Codec 2's timing and the voice path counters
+ 	DL_VIEW_HOTSPOT_M17,	// the MMDVM hotspot's M17 mode as its screen shows it: the last call and its CAN
++	DL_VIEW_SOFTTX,		// the KISS software modulator's tick figures (kiss_softtx.c)
+ 	DL_VIEW_COUNT
+ };
+ #define DL_VIEW_VERSION		5	// bumped when a key changes meaning or goes away (new keys don't bump it)
+diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
+--- a/core/debuglink/debuglink_view.c
++++ b/core/debuglink/debuglink_view.c
+@@ -17,6 +17,9 @@
+ #include "radio/ref_trim.h"
+ #include "radio/tx_limit.h"
+ #include "radio/pa_keyup.h"
++#if CONFIG_KISS_GFSK9600
++#include "kiss_softtx.h"
++#endif
+ #include "storage/storage.h"
+ #if CONFIG_VOICE_CAPTURE
+ #include "dmr/ambe/ambeVoice.h"
+@@ -606,13 +609,36 @@
+ #endif
+ }
+ 
++// The KISS software modulator's figures (kiss_softtx.h): the tick gap against 84 MHz, the backlog
++// behind the clock and the handler's time say which of the three slows the drawing down.
++static void view_softtx(dl_text_t *t)
++{
++#if CONFIG_KISS_GFSK9600
++	kiss_softtx_stats_t st;
++	kiss_softtx_stats(&st);
++	dl_text(t, "softtx.running=%d\nsofttx.starts=%u\n", st.running, st.starts);
++	dl_text(t, "softtx.jobs=%u\nsofttx.last_code=%u\n", st.jobs, st.last_code);
++	dl_text(t, "softtx.last_speed=%u\nsofttx.last_mod=%u\nsofttx.last_fec=%u\n",
++		st.last_speed, st.last_mod, st.last_fec);
++	dl_text(t, "softtx.ticks=%u\nsofttx.idx=%u\nsofttx.symbols=%u\n", st.ticks, st.idx, st.symbols);
++	dl_text(t, "softtx.backlog_max=%u\n", st.backlog_max);
++	dl_text(t, "softtx.bmin=%u\nsofttx.bmax=%u\nsofttx.base_c=%u\n", st.bmin, st.bmax, st.base_c);
++	dl_text(t, "softtx.gap_max=%u\nsofttx.gap_min=%u\n", st.gap_max, st.gap_min);
++	dl_text(t, "softtx.isr_max=%u\nsofttx.isr_avg=%u\n",
++		st.isr_max, st.ticks != 0 ? st.isr_sum / st.ticks : 0);
++	dl_text(t, "softtx.t0=%u\nsofttx.t_end=%u\n", st.t0, st.t_end);
++#else
++	dl_text(t, "softtx.built=0\n");
++#endif
++}
++
+ static const char *const section_names[DL_VIEW_COUNT] = { "core", "channel", "dmr", "dmr_call", "dmr_stats", "hotspot",
+ 						  "link", "features", "dmr_data", "storage", "dmr_ext",
+ 						  "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+ 						  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc",
+ 						  "net_link", "cps", "board", "audio", "t3", "t3_svc", "t3_roam", "voice_cap", "t3_msg",
+ 						  "t3_ra", "p25", "p25_trunk", "nxdn", "ysf", "nxdn_trunk", "m17",
+-						  "hotspot_m17" };
++						  "hotspot_m17", "softtx" };
+ 
+ // The m17 section: the call heard now or the last one, and the Codec 2 voice path (m17_voice.h), whose decode and
+ // encode times say whether this core keeps up with the 20 ms blocks (docs/spec/m17.md 6). "m17.built=0" without
+@@ -834,6 +860,8 @@
+ 		break;
+ 	case DL_VIEW_HOTSPOT_M17:
+ 		view_hotspot_m17(t);
++	case DL_VIEW_SOFTTX:
++		view_softtx(t);
+ 		break;
+ 	case DL_VIEW_USRP:
+ #if CONFIG_NET_USRP
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
@@ -127,6 +550,35 @@ diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
  #else
  		if (!board.afsk->tx_busy()) {
  #endif
+@@ -7272,8 +7289,12 @@
+ 	aprs_radio_t r;
+ 	memset(&r, 0, sizeof(r));
+ #if CONFIG_APRS_AFSK
+-	r.fm_rx = sm->aprs_phase == APRS_RF_OFF && sm->view.ch.mode == RADIO_MODE_FM && !sm->hotspot &&
+-		  !sm->view.am && !sm->view.bcast && sm->view.state != RS_TX;
++	// A KISS job waiting in the clear-channel check keeps the receiver open: its decoder's DCD is the
++	// carrier hold (the RX service's want above), and frames arriving during the wait still reach the host.
++	r.fm_rx = (sm->aprs_phase == APRS_RF_OFF ||
++		   (sm->aprs_phase == APRS_RF_LISTEN && sm->aprs_job.kiss)) &&
++		  sm->view.ch.mode == RADIO_MODE_FM && !sm->hotspot && !sm->view.am && !sm->view.bcast &&
++		  sm->view.state != RS_TX;
+ 	r.rx_hz = sm->view.ch.rx_hz;
+ #if CONFIG_APRS_RX
+ 	r.sonde_rx = r.fm_rx && sm->view.ch.rx_only && !sm->view.scan &&
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -520,6 +520,10 @@
+ 		return mod == SETTINGS_KISS_MOD_QPSK_A ? SETTINGS_KISS_MOD_QPSK_A : SETTINGS_KISS_MOD_QPSK_B;
+ 	if (speed == 2)
+ 		return mod == SETTINGS_KISS_MOD_GFSK ? SETTINGS_KISS_MOD_GFSK : SETTINGS_KISS_MOD_8PSK;
++#if CONFIG_KISS_GFSK9600
++	if (speed == 3)
++		return SETTINGS_KISS_MOD_GFSK;
++#endif
+ 	return SETTINGS_KISS_MOD_AFSK;
+ }
+ static inline uint8_t settings_kiss_mod_default(uint8_t speed)
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
@@ -162,165 +614,278 @@ diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
  		kiss_store(UI_SET_KISS_SPEED, speed);
  		break;
  	}
-diff --git a/core/settings/settings.h b/core/settings/settings.h
---- a/core/settings/settings.h
-+++ b/core/settings/settings.h
-@@ -520,6 +520,10 @@
- 		return mod == SETTINGS_KISS_MOD_QPSK_A ? SETTINGS_KISS_MOD_QPSK_A : SETTINGS_KISS_MOD_QPSK_B;
- 	if (speed == 2)
- 		return mod == SETTINGS_KISS_MOD_GFSK ? SETTINGS_KISS_MOD_GFSK : SETTINGS_KISS_MOD_8PSK;
-+#if CONFIG_KISS_GFSK9600
-+	if (speed == 3)
-+		return SETTINGS_KISS_MOD_GFSK;
-+#endif
- 	return SETTINGS_KISS_MOD_AFSK;
- }
- static inline uint8_t settings_kiss_mod_default(uint8_t speed)
-diff --git a/core/debuglink/debuglink.h b/core/debuglink/debuglink.h
---- a/core/debuglink/debuglink.h
-+++ b/core/debuglink/debuglink.h
-@@ -63,6 +63,7 @@
- 	DL_VIEW_NXDN_TRUNK,	// NXDN Type-C CAC and grant follower
- 	DL_VIEW_M17,		// M17 on the channel: the call, the CAN, Codec 2's timing and the voice path counters
- 	DL_VIEW_HOTSPOT_M17,	// the MMDVM hotspot's M17 mode as its screen shows it: the last call and its CAN
-+	DL_VIEW_SOFTTX,		// the KISS software modulator's tick figures (kiss_softtx.c)
- 	DL_VIEW_COUNT
- };
- #define DL_VIEW_VERSION		5	// bumped when a key changes meaning or goes away (new keys don't bump it)
-diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
---- a/core/debuglink/debuglink_view.c
-+++ b/core/debuglink/debuglink_view.c
-@@ -17,6 +17,9 @@
- #include "radio/ref_trim.h"
- #include "radio/tx_limit.h"
- #include "radio/pa_keyup.h"
-+#if CONFIG_KISS_GFSK9600
-+#include "kiss_softtx.h"
-+#endif
- #include "storage/storage.h"
- #if CONFIG_VOICE_CAPTURE
- #include "dmr/ambe/ambeVoice.h"
-@@ -606,13 +609,35 @@
- #endif
+diff --git a/docs/spec/kiss-tnc.md b/docs/spec/kiss-tnc.md
+--- a/docs/spec/kiss-tnc.md
++++ b/docs/spec/kiss-tnc.md
+@@ -22,6 +22,12 @@
+   - **4800 baud 8PSK** on an 1800 Hz carrier (V.27), the default at 4800.
+   - **4800 baud GFSK baseband (RUH-4800)** (`GFSK`, Dire Wolf `MODEM 4800 G3RUH`), available at 4800. AX.25 and
+     FX.25 use the G3RUH scrambler; IL2P is sent raw.
++  - **9600 baud GFSK (G3RUH)** (`GFSK` at speed 9600, Dire Wolf `MODEM 9600`), the FM-keyed software modulator
++    (`platform/hrc7000/kiss_softtx.c`, ported from PACKET/P, MIT): TXDELAY and the frame are drawn straight into
++    the HR_C7000 two-point modulator's SIG_CENTER bias at 9600 symbols/s (+/-3 kHz outer, Gaussian BT 0.5) while
++    the transmitter is keyed in plain FM with the microphone routed off; the RX copy runs at 24 kHz (CLK_MGR's
++    32 kHz divider) with the GFSK demodulator in its 9600 geometry. AX.25 and FX.25 use the G3RUH scrambler; IL2P
++    is raw. The bias step is the radio's VCO gain (calibrated per unit on air: `KISS_SOFTTX_HZ_X10`).
+   - **Flat audio for every modem.** While receiving, the board clears the HR_C7000 voice band-pass and turns off the
+     FD6818's FM voice filters (300 Hz high-pass, 3 kHz low-pass and de-emphasis), then restores them after, so the
+     discriminator reaches the 8 kHz tap flat. While transmitting, it clears the HR_C7000 voice band-pass and
+@@ -80,13 +86,18 @@
+    `hdlc_enc_frame`; FX.25 and IL2P wrap the frame in their own coding. A chained job continues with a short
+    preamble so back-to-back transmissions do not stretch the peer's reply timer (T2).
+ 3. The modem shapes its symbols (2400 QPSK with an RRC pulse, 4800 8PSK as rectangular V.27, 1200 AFSK as Bell 202,
+-   4800 GFSK as baseband) and transmits on the flat FM path with the voice band-pass, pre-emphasis and FD6818 TX
++   4800 GFSK as baseband, 9600 GFSK by the FM-keyed software modulator on the bias) and transmits on the flat FM path with the voice band-pass, pre-emphasis and FD6818 TX
+    filters bypassed. PSK and GFSK drive the FM TX RAM source, filled in 32-sample timer chunks so the interrupt
+-   leaves the 115200 host UART FIFO serviced; AFSK uses the prompt FIFO.
++   leaves the 115200 host UART FIFO serviced; AFSK uses the prompt FIFO. The 9600 modulator writes the bias from a
++   125 kHz timer interrupt with the microphone muted through the same TX route the tone paths use.
+ 4. The radio waits for a clear channel and p-persistent CSMA, keys the current channel's TX frequency, sends the
+-   tones, unkeys and returns to the channel. KISS FULLDUPLEX skips the carrier check; a KISS transmission does not
+-   wait the APRS engine's 500 ms quiet hold, 50 ms tune settle, 10 s busy-channel give-up or 15 s retry holdoff —
+-   those are APRS engine policy (the host owns turnaround and retry timing). A user PTT or a request aborts the job.
++   tones, unkeys and returns to the channel. The receive copy stays open through this wait so the decoder's DCD
++   (two or more consecutive flags and the frame that follows: `aprs_rx_carrier`) holds the key-up off while a
++   peer is on the air and for 200 ms after its burst — the time a PTT-switched peer needs to turn its receiver
++   around (measured 100-150 ms on a TS-2000 over CAT; 40 ms lost every reply's first frame). KISS FULLDUPLEX
++   skips the carrier check; a KISS transmission does not wait the APRS engine's 500 ms quiet hold, 50 ms tune
++   settle, 10 s busy-channel give-up or 15 s retry holdoff — those are APRS engine policy (the host owns
++   turnaround and retry timing). A user PTT or a request aborts the job.
+ 5. A host frame is not retransmitted by the radio after a failure; KISS has no acknowledgement. The host's AX.25
+    layer owns retries.
+ 
+@@ -104,7 +115,7 @@
+ ## 4. Receive
+ 
+ `aprs_ax25_rx_service` starts the board's receive path on the current FM channel while the TNC is on: the 8 kHz FM
+-audio tap is fed to the AFSK demodulator, the PSK demodulator, or (for 4800 GFSK) the GFSK demodulator on the 8 kHz FM tap. Every packet modem listens on the flat discriminator with the FM voice filters off (only the sonde receiver keeps the channel's filters). For FX.25 and IL2P the decoded bit stream goes to the corresponding framing decoder while a parallel
++audio tap is fed to the AFSK demodulator, the PSK demodulator, or (for 4800 GFSK) the GFSK demodulator on the 8 kHz FM tap; at 9600 GFSK the FM receive copy runs at 24 kHz (CLK_MGR's 32 kHz divider set while receiving) and feeds the GFSK demodulator in its 9600 geometry (2.5 samples a bit). Every packet modem listens on the flat discriminator with the FM voice filters off (only the sonde receiver keeps the channel's filters). For FX.25 and IL2P the decoded bit stream goes to the corresponding framing decoder while a parallel
+ HDLC decoder accepts plain AX.25 fallback frames; with FEC Off, plain AX.25 uses HDLC with the FCS check directly
+ (GFSK IL2P keeps a second descrambler branch for the fallback). Every good frame goes to `aprs_rx_frame`, which queues it for the host before APRS parsing. APRS
+ still parses the UI / PID 0xF0 subset it understands for the station list, messages, digipeater and iGate; that
+@@ -120,8 +131,8 @@
+ 
+ ## 6. UI
+ 
+-**Tools > KISS on USB** opens the TNC screen: the switch (On/Off), **Speed** (1200/2400/4800), **Modulation**
+-(AFSK; QPSK-A/QPSK-B at 2400; 8PSK/GFSK at 4800), **FEC** (Off/FX.25/IL2P/IL2P+CRC), the current receive frequency, and
++**Tools > KISS on USB** opens the TNC screen: the switch (On/Off), **Speed** (1200/2400/4800/9600), **Modulation**
++(AFSK; QPSK-A/QPSK-B at 2400; 8PSK/GFSK at 4800; GFSK at 9600), **FEC** (Off/FX.25/IL2P/IL2P+CRC), the current receive frequency, and
+ the host RX (`host_in`) and TX (`host_out`) frame counters. The row opens the screen; OK on the screen toggles the
+ switch, and selecting a row changes that setting. Changing the speed selects that speed's default modulation.
+ The screen shows no AX.25 state because the TNC keeps none; the counters are the modem's.
+diff --git a/docs/user/01-introduction.md b/docs/user/01-introduction.md
+--- a/docs/user/01-introduction.md
++++ b/docs/user/01-introduction.md
+@@ -53,7 +53,7 @@
+ - A VFO for tuning a frequency by hand, in FM or in DMR. Air band AM and FM broadcast receive on radios with the hardware.
+ - Scan of a zone or of the VFO band, and dual watch on two channels.
+ - APRS: position, status and messages on FM, positions over DMR.
+-- A transparent KISS TNC on the current FM channel (1200 AFSK, 2400 QPSK, 4800 8PSK or GFSK; FX.25/IL2P), for APRS or any packet program.
++- A transparent KISS TNC on the current FM channel (1200 AFSK, 2400 QPSK, 4800 8PSK or GFSK, or 9600 GFSK; FX.25/IL2P), for APRS or any packet program.
+ - Hotspot: the radio is an MMDVM modem for MMDVMHost and Pi-Star style hosts, with a single frequency repeater mode
+   (MMDVM SFR).
+ - USB network mode: the radio is a USB network adapter and routes IP over DMR. On that link it serves a status page,
+diff --git a/drivers/modem/hrc7000/hrc7000.h b/drivers/modem/hrc7000/hrc7000.h
+--- a/drivers/modem/hrc7000/hrc7000.h
++++ b/drivers/modem/hrc7000/hrc7000.h
+@@ -91,6 +91,13 @@
+ #define C7_FM_PTT		0x560u
+ #define C7_FM_DECODE_FLAG2	0x568u
+ #define C7_FM_ADDR_SW		0x56Cu	// FM audio RAM half for the CPU: 1 = the first, 2 = the second (8.5)
++// CLK_MGR: b26:16 the 32 kHz divider's numerator (0x600 at reset puts the FM receive copy at 8 kHz; halving it
++// doubles the copy's rate: 0x300 16 kHz, 0x200 24 kHz, 0x180 32 kHz; measured on the DM-32, PACKET/P's
++// docs/RX-DIRECT-PLAN.md E3)
++#define C7_CLK_MGR		0x01Cu
++#define C7_CLK_MGR_32K_SHIFT	16u
++#define C7_CLK_MGR_32K_MASK	(0x7FFu << 16)
++#define C7_CLK_MGR_32K_RESET	0x600u
+ 
+ // --- Buffers (byte offsets from HRC7000_BUF_BASE) ---
+ #define C7_TX_RAM		0x000u
+@@ -322,6 +329,7 @@
+ #define C7_SYS_FM_RX		(1u << 14)
+ #define HRC7000_FM_RX_SAMPLES	256u
+ #define HRC7000_FM_RX_RATE	8000u
++#define HRC7000_FM_RX_RATE_MAX	24000u	// the 9600 GFSK receiver's copy (CLK_MGR numerator 0x200)
+ 
+ // The SYS_INTERP_MASK bit for it (the power-on mask leaves it off)
+ void hrc7000_fm_rx_audio_irq(hrc7000_t *d, bool on);
+diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
+--- a/hal/hal_afsk.h
++++ b/hal/hal_afsk.h
+@@ -42,6 +42,10 @@
+ 	// Optional receive path (NULL / 0 when there is none)
+ 	uint32_t rx_rate_hz;
+ 	bool (*rx_start)(void);
++	// Optional: rx_start with the samples at rate_hz (a multiple of rx_rate_hz up to rx_rate_max_hz), for a wider
++	// band (the 9600 GFSK receiver: 24 kHz); false for a rate the board can't give. NULL: rx_rate_hz only
++	uint32_t rx_rate_max_hz;
++	bool (*rx_start_at)(uint32_t rate_hz);
+ 	// Optional: widen the FM receive audio filter (clear the voice band-pass) while listening for a modem that
+ 	// needs the flat discriminator. True while receiving; false restores the channel's filter.
+ 	bool (*rx_wide)(bool on);
+diff --git a/platform/hrc7000/fm_rx_audio.c b/platform/hrc7000/fm_rx_audio.c
+--- a/platform/hrc7000/fm_rx_audio.c
++++ b/platform/hrc7000/fm_rx_audio.c
+@@ -21,6 +21,8 @@
+ static volatile uint16_t head, tail;	// free running, in samples: the interrupt moves head, the task tail
+ static volatile uint32_t halves, dropped;
+ static uint32_t acknowledged_drops;
++static uint32_t clk_saved;
++static bool clk_set;	// CLK_MGR changed for a faster copy: clk_saved goes back at the stop
+ 
+ static HRC_RAMFUNC void half_ready(void)
+ {
+@@ -41,10 +43,17 @@
+ 	modem = m;
  }
  
-+// The KISS software modulator's figures (kiss_softtx.h): the tick gap against 84 MHz, the backlog
-+// behind the clock and the handler's time say which of the three slows the drawing down.
-+static void view_softtx(dl_text_t *t)
-+{
-+#if CONFIG_KISS_GFSK9600
-+	kiss_softtx_stats_t st;
-+	kiss_softtx_stats(&st);
-+	dl_text(t, "softtx.running=%d\nsofttx.starts=%u\n", st.running, st.starts);
-+	dl_text(t, "softtx.jobs=%u\nsofttx.last_code=%u\n", st.jobs, st.last_code);
-+	dl_text(t, "softtx.last_speed=%u\nsofttx.last_mod=%u\nsofttx.last_fec=%u\n",
-+		st.last_speed, st.last_mod, st.last_fec);
-+	dl_text(t, "softtx.ticks=%u\nsofttx.idx=%u\nsofttx.symbols=%u\n", st.ticks, st.idx, st.symbols);
-+	dl_text(t, "softtx.backlog_max=%u\n", st.backlog_max);
-+	dl_text(t, "softtx.gap_max=%u\nsofttx.gap_min=%u\n", st.gap_max, st.gap_min);
-+	dl_text(t, "softtx.isr_max=%u\nsofttx.isr_avg=%u\n",
-+		st.isr_max, st.ticks != 0 ? st.isr_sum / st.ticks : 0);
-+	dl_text(t, "softtx.t0=%u\nsofttx.t_end=%u\n", st.t0, st.t_end);
-+#else
-+	dl_text(t, "softtx.built=0\n");
-+#endif
+-bool hrc_fm_rx_start(void)
++bool hrc_fm_rx_start_at(uint32_t rate_hz)
+ {
+ 	if (modem == NULL || ring != NULL) {
+ 		return false;
++	}
++	uint32_t numer = C7_CLK_MGR_32K_RESET;
++	if (rate_hz != HRC7000_FM_RX_RATE) {
++		if (rate_hz != 16000u && rate_hz != 24000u) {
++			return false;
++		}
++		numer = C7_CLK_MGR_32K_RESET * HRC7000_FM_RX_RATE / rate_hz;	// 0x300, 0x200
+ 	}
+ 	ring = pvPortMalloc(RING * sizeof(int16_t));
+ 	if (ring == NULL) {
+@@ -52,13 +61,28 @@
+ 	}
+ 	head = tail = 0;
+ 	acknowledged_drops = dropped;
++	clk_set = numer != C7_CLK_MGR_32K_RESET;
++	if (clk_set) {
++		clk_saved = hrc7000_rd(modem, C7_CLK_MGR);
++		hrc7000_wr(modem, C7_CLK_MGR,
++			   (clk_saved & ~C7_CLK_MGR_32K_MASK) | (numer << C7_CLK_MGR_32K_SHIFT));
++	}
+ 	if (!hrc_dmr_fm_rx_hook(half_ready)) {
++		if (clk_set) {
++			hrc7000_wr(modem, C7_CLK_MGR, clk_saved);
++			clk_set = false;
++		}
+ 		vPortFree(ring);
+ 		ring = NULL;
+ 		return false;
+ 	}
+ 	hrc7000_fm_rx_audio_irq(modem, true);
+ 	return true;
 +}
 +
- static const char *const section_names[DL_VIEW_COUNT] = { "core", "channel", "dmr", "dmr_call", "dmr_stats", "hotspot",
- 						  "link", "features", "dmr_data", "storage", "dmr_ext",
- 						  "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
- 						  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc",
- 						  "net_link", "cps", "board", "audio", "t3", "t3_svc", "t3_roam", "voice_cap", "t3_msg",
- 						  "t3_ra", "p25", "p25_trunk", "nxdn", "ysf", "nxdn_trunk", "m17",
--						  "hotspot_m17" };
-+						  "hotspot_m17", "softtx" };
++bool hrc_fm_rx_start(void)
++{
++	return hrc_fm_rx_start_at(HRC7000_FM_RX_RATE);
+ }
  
- // The m17 section: the call heard now or the last one, and the Codec 2 voice path (m17_voice.h), whose decode and
- // encode times say whether this core keeps up with the 20 ms blocks (docs/spec/m17.md 6). "m17.built=0" without
-@@ -834,6 +859,8 @@
- 		break;
- 	case DL_VIEW_HOTSPOT_M17:
- 		view_hotspot_m17(t);
-+	case DL_VIEW_SOFTTX:
-+		view_softtx(t);
- 		break;
- 	case DL_VIEW_USRP:
- #if CONFIG_NET_USRP
-diff --git a/platform/hrc7000/kiss_softtx.h b/platform/hrc7000/kiss_softtx.h
-new file mode 100644
---- /dev/null
-+++ b/platform/hrc7000/kiss_softtx.h
-@@ -0,0 +1,65 @@
-+// SPDX-License-Identifier: MIT
-+// Copyright (c) 2026 The PACKET/P Authors
-+// Ported from PACKET/P's platform/hrc7000/air_softtx.c (docs/C4FSK-SOFT-SHAPING.md) into this fork for
-+// the KISS TNC's 9600 GFSK mode (bringup-PLAN.md Phase 3): the FM-keyed software modulator only. The
-+// chip's 4FSK physical layer runs a fixed 4800 sym/s, so 9600 bps two-level GFSK draws its signal in
-+// software: a timer ISR writes the SIG_CENTER bias register (DC-coupled two-point modulation) with the
-+// sum of the five symbols around the moment through a Gaussian pulse of BT 0.5 (NinoTNC's GFSK pulse),
-+// while the radio is keyed in plain FM with the chip's own modulation and the microphone off.
-+//
-+// The three hardware traps PACKET/P found and fixed are carried over: the level-triggered IRQ is
-+// cleared until it stays clear (a request still raised on handler return silences the timer), the
-+// radio task's RF register reads are skipped while a burst runs (each is a bus frame with interrupts
-+// off), and the symbol timing comes from the free-running 84 MHz clock rather than tick counting (a
-+// tick-counted stream slipped to 4791 sym/s). The caller polls kiss_softtx_fm_busy(), which kicks the
-+// timer when no tick has come for 2 ms.
-+#ifndef RFOUNDRY_KISS_SOFTTX_H
-+#define RFOUNDRY_KISS_SOFTTX_H
+ void hrc_fm_rx_stop(void)
+@@ -68,6 +92,10 @@
+ 	}
+ 	hrc7000_fm_rx_audio_irq(modem, false);
+ 	hrc_dmr_fm_rx_hook(NULL);	// after this the interrupt no longer touches the ring
++	if (clk_set) {
++		hrc7000_wr(modem, C7_CLK_MGR, clk_saved);
++		clk_set = false;
++	}
+ 	vPortFree(ring);
+ 	ring = NULL;
+ }
+diff --git a/platform/hrc7000/fm_rx_audio.h b/platform/hrc7000/fm_rx_audio.h
+--- a/platform/hrc7000/fm_rx_audio.h
++++ b/platform/hrc7000/fm_rx_audio.h
+@@ -17,6 +17,9 @@
+ // Start and stop (task level). Start takes the ring from the RTOS heap and fails without it, or without the DMR
+ // glue's system interrupt (CONFIG_DMR off)
+ bool hrc_fm_rx_start(void);
++// The same with the copy at rate_hz: HRC7000_FM_RX_RATE (8 kHz) or 16000 / 24000 by CLK_MGR's 32 kHz numerator,
++// put back at the stop (the copy's filter scales with its rate; the ring then holds 43 ms at 24 kHz)
++bool hrc_fm_rx_start_at(uint32_t rate_hz);
+ void hrc_fm_rx_stop(void);
+ // Up to max samples since the last call (hal_afsk_t rx_read)
+ uint16_t hrc_fm_rx_read(int16_t *buf, uint16_t max);
+diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
+--- a/platform/hrc7000/hrc_afsk.c
++++ b/platform/hrc7000/hrc_afsk.c
+@@ -220,6 +220,12 @@
+ 	return true;
+ }
+ 
++// The same route for the FM-keyed software modulator (kiss_softtx.c): its burst must not carry the microphone
++bool hrc_afsk_tx_route(bool on)
++{
++	return route(on);
++}
 +
-+#include <stdbool.h>
-+#include <stdint.h>
+ // Start the timer and push the first chunks. The modulator is already initialized.
+ static bool arm(uint8_t level)
+ {
+@@ -432,14 +438,14 @@
+ 	return true;
+ }
+ 
+-static bool rx_start(void)
++static bool rx_begin(uint32_t rate_hz)
+ {
+ 	if (modem == NULL || hooks == NULL || receiving) {
+ 		return false;
+ 	}
+ 	// A failed capture can be retried every radio poll. Leave the live FM
+ 	// speaker path untouched until the sample ring and IRQ are both ours.
+-	if (!hrc_fm_rx_start()) {
++	if (!hrc_fm_rx_start_at(rate_hz)) {
+ 		return false;
+ 	}
+ 	if (hooks->listen != NULL) {
+@@ -447,6 +453,16 @@
+ 	}
+ 	receiving = true;
+ 	return true;
++}
 +
-+// Draw the job's wire bits (one bit per symbol; a 1 bit is the outer + level, a 0 the outer -) at
-+// sym_rate symbols/s with the outer level at dev_outer_hz, writing the bias byte at shift in
-+// SIG_CENTER whose step is hz_x10 in 0.1 Hz. msb says the bits pack MSB first (IL2P/FX.25) rather
-+// than LSB first (HDLC). The caller has keyed the radio in plain FM. False: already running, a bad
-+// argument, or a symbol rate the clock math cannot carry.
-+bool kiss_softtx_fm_start(const uint8_t *bits, uint16_t nbits, bool msb, uint32_t sym_rate,
-+			  uint16_t dev_outer_hz, uint8_t shift, uint16_t hz_x10);
-+// True while the burst draws; kicks the timer when the interrupt went silent
-+bool kiss_softtx_fm_busy(void);
-+// Stop at once and restore the registers (the caller unkeys after)
-+void kiss_softtx_fm_stop(void);
++static bool rx_start(void)
++{
++	return rx_begin(HRC7000_FM_RX_RATE);
++}
 +
-+// The last/current burst's figures, for the debug link's softtx view: the tick figures
-+// discriminate a slow timer (gap_max in cycles against 84 MHz), a starved handler
-+// (backlog_max = sym - idx growing) and slow code (isr_max).
-+typedef struct {
-+	bool running;
-+	uint32_t ticks;		// interrupts handled
-+	uint32_t idx;		// symbols taken into the window
-+	uint32_t backlog_max;	// max(sym - idx) at a tick: the worst lag behind the clock
-+	uint32_t gap_max;	// max cycles between two ticks (8 us = 672)
-+	uint32_t gap_min;
-+	uint32_t isr_max;	// max handler cycles
-+	uint32_t isr_sum;
-+	uint32_t symbols;	// source symbols still to draw
-+	uint32_t starts, jobs;
-+	uint8_t last_code, last_speed, last_mod, last_fec;
-+	uint32_t t0, t_end;
-+} kiss_softtx_stats_t;
-+
-+void kiss_softtx_stats(kiss_softtx_stats_t *out);
-+// The radio FSM notes every job's modem code here (the softtx view shows it): which branch the
-+// FSM actually took for the last job
-+void kiss_softtx_note_job(uint8_t code, uint8_t speed, uint8_t mod, uint8_t fec);
-+
-+// The DM-32's two-point modulator constants: the bias byte at shift in SIG_CENTER moves the carrier
-+// hz_x10/10 Hz a step, and the step is the radio's VCO gain, so it is calibrated per unit on air.
-+// This DM-32: a hz_x10=64 draw measured +/-3.9 kHz for the +/-3.0 kHz command (the discriminator
-+// chain anchored on the 4800 airtx profile's measured 2.2 kHz), i.e. ~8.3 Hz a step; 83 lands on
-+// the command (PACKET/P's bench radio ran 28.7 and carried 287).
-+#define KISS_SOFTTX_SIG_CENTER_SHIFT	16u
-+#define KISS_SOFTTX_HZ_X10		83u
-+
-+#endif
++static bool rx_start_at(uint32_t rate_hz)
++{
++	return rx_begin(rate_hz);
+ }
+ 
+ static void rx_stop(void)
+@@ -473,6 +489,8 @@
+ #if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
+ 	.rx_rate_hz = HRC7000_FM_RX_RATE,
+ 	.rx_start = rx_start,
++	.rx_rate_max_hz = HRC7000_FM_RX_RATE_MAX,
++	.rx_start_at = rx_start_at,
+ 	.rx_wide = rx_wide,
+ 	.rx_read = hrc_fm_rx_read,
+ 	.rx_stop = rx_stop,
+diff --git a/platform/hrc7000/hrc_afsk.h b/platform/hrc7000/hrc_afsk.h
+--- a/platform/hrc7000/hrc_afsk.h
++++ b/platform/hrc7000/hrc_afsk.h
+@@ -31,6 +31,9 @@
+ #if CONFIG_APRS_AFSK || CONFIG_CW
+ // Once, from the radio init, after the modem is attached
+ void hrc_afsk_attach(hrc7000_t *modem, const hrc_afsk_board_t *board);
++// The tone paths' TX route: the microphone muted and the speaker PCM held off the modulator. The FM-keyed
++// software modulator (kiss_softtx.c) uses it too; tx_stop puts it back.
++bool hrc_afsk_tx_route(bool on);
+ 
+ // Receive works with CONFIG_APRS_RX or CONFIG_CW and the DMR glue's system interrupt (CONFIG_DMR).
+ // Without AFSK transmit, the receive-only HAL leaves all tx_* methods NULL.
 diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
 new file mode 100644
 --- /dev/null
 +++ b/platform/hrc7000/kiss_softtx.c
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,219 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 The PACKET/P Authors
 +// Ported from PACKET/P's platform/hrc7000/air_softtx.c (the FM-keyed path of patches 0037/0041/0046;
@@ -330,6 +895,7 @@ new file mode 100644
 +#include "platform.h"
 +#include "modem/hrc7000/hrc7000.h"
 +#include "kiss_softtx.h"
++#include "hrc_afsk.h"
 +
 +#define SOFT_CLK_HZ	84000000u		// the free-running clock the timing reads
 +#define SIG_CENTER	(HRC7000_REG_BASE + C7_SIG_CENTER)
@@ -366,6 +932,8 @@ new file mode 100644
 +	uint32_t mod_bias;		// RF_MOD_BIAS as it was
 +	uint32_t c_last;		// the clock at the last tick (the silence kick reads it)
 +	uint32_t ticks, gap, gap_max, gap_min, backlog_max, isr_max, isr_sum;
++	uint32_t bmin, bmax;	// the bias byte range the last burst wrote
++	uint32_t base_c;	// the center byte it started from
 +	uint32_t starts;		// fm_start calls (the FSM's branch taken)
 +	uint32_t jobs;			// jobs noted
 +	uint8_t last_code;		// the last job's modem code
@@ -424,10 +992,13 @@ new file mode 100644
 +		      s.win[2] * gauss05[f + 64u] + s.win[3] * gauss05[f + 32u] +
 +		      s.win[4] * gauss05[f];	// Q14 level units
 +	// Q14 x Q8 overflows int32 at small bias steps (a 6 Hz step wants spu_q8 ~40000 x 49152), so
-+	// take the product at Q18: spu_q8 >> 4 keeps 0.0125 % of the step
-+	int32_t steps = ((acc >> 6) * (s.spu_q8 >> 4) + (1 << 13)) >> 14;
++	// take the product at Q18: acc >> 6 (Q8 levels) x spu_q8 >> 4 (Q4 steps a level) is Q12, then
++	// >> 12 to steps (PACKET/P's (acc * spu_q8) >> 22 of the Q14 x Q8 product).
++	int32_t steps = ((acc >> 6) * (s.spu_q8 >> 4) + (1 << 11)) >> 12;
 +	int32_t b = s.c + steps;
 +	b = b < 0 ? 0 : b > 255 ? 255 : b;
++	if ((uint32_t)b < s.bmin) s.bmin = (uint32_t)b;
++	if ((uint32_t)b > s.bmax) s.bmax = (uint32_t)b;
 +	REG32(SIG_CENTER) = (s.base & ~(0xFFu << s.shift)) | ((uint32_t)b << s.shift);
 +	uint32_t isr = hrc_cycles() - c0;
 +	s.isr_sum += isr;
@@ -460,6 +1031,14 @@ new file mode 100644
 +	s.t0 = s.t_end = hrc_cycles();
 +	s.c_last = s.t0;
 +	s.ticks = s.gap_max = s.gap_min = s.backlog_max = s.isr_max = s.isr_sum = 0;
++	s.bmin = 255; s.bmax = 0; s.base_c = (uint32_t)s.c;
++	// The microphone muted and the speaker PCM held off the modulator: the plain FM key-up leaves the mic
++	// path live, and its 8 kHz sample path otherwise modulates the carrier at full deviation (the tone paths
++	// route the same way; PACKET/P's FM-keyed modulator calls its route here)
++	if (!hrc_afsk_tx_route(true)) {
++		REG32(MOD_BIAS) = s.mod_bias;
++		return false;
++	}
 +	s.starts++;
 +	s.running = true;
 +	hrc_irq_register(IRQ_TIMER4, kiss_softtx_tick);
@@ -489,6 +1068,7 @@ new file mode 100644
 +		kiss_softtx_end();
 +	}
 +	hrc_irq_restore(ps);
++	hrc_afsk_tx_route(false);
 +}
 +
 +void kiss_softtx_note_job(uint8_t code, uint8_t speed, uint8_t mod, uint8_t fec)
@@ -520,7 +1100,307 @@ new file mode 100644
 +	out->isr_max = s.isr_max;
 +	out->isr_sum = s.isr_sum;
 +	out->symbols = s.n;
++	out->bmin = s.bmin; out->bmax = s.bmax; out->base_c = s.base_c;
 +	out->t0 = s.t0;
 +	out->t_end = s.t_end;
 +	hrc_irq_restore(ps);
 +}
+diff --git a/platform/hrc7000/kiss_softtx.h b/platform/hrc7000/kiss_softtx.h
+new file mode 100644
+--- /dev/null
++++ b/platform/hrc7000/kiss_softtx.h
+@@ -0,0 +1,65 @@
++// SPDX-License-Identifier: MIT
++// Copyright (c) 2026 The PACKET/P Authors
++// Ported from PACKET/P's platform/hrc7000/air_softtx.c (docs/C4FSK-SOFT-SHAPING.md) into this fork for
++// the KISS TNC's 9600 GFSK mode (bringup-PLAN.md Phase 3): the FM-keyed software modulator only. The
++// chip's 4FSK physical layer runs a fixed 4800 sym/s, so 9600 bps two-level GFSK draws its signal in
++// software: a timer ISR writes the SIG_CENTER bias register (DC-coupled two-point modulation) with the
++// sum of the five symbols around the moment through a Gaussian pulse of BT 0.5 (NinoTNC's GFSK pulse),
++// while the radio is keyed in plain FM with the chip's own modulation and the microphone off.
++//
++// The three hardware traps PACKET/P found and fixed are carried over: the level-triggered IRQ is
++// cleared until it stays clear (a request still raised on handler return silences the timer), the
++// radio task's RF register reads are skipped while a burst runs (each is a bus frame with interrupts
++// off), and the symbol timing comes from the free-running 84 MHz clock rather than tick counting (a
++// tick-counted stream slipped to 4791 sym/s). The caller polls kiss_softtx_fm_busy(), which kicks the
++// timer when no tick has come for 2 ms.
++#ifndef RFOUNDRY_KISS_SOFTTX_H
++#define RFOUNDRY_KISS_SOFTTX_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++// Draw the job's wire bits (one bit per symbol; a 1 bit is the outer + level, a 0 the outer -) at
++// sym_rate symbols/s with the outer level at dev_outer_hz, writing the bias byte at shift in
++// SIG_CENTER whose step is hz_x10 in 0.1 Hz. msb says the bits pack MSB first (IL2P/FX.25) rather
++// than LSB first (HDLC). The caller has keyed the radio in plain FM. False: already running, a bad
++// argument, or a symbol rate the clock math cannot carry.
++bool kiss_softtx_fm_start(const uint8_t *bits, uint16_t nbits, bool msb, uint32_t sym_rate,
++			  uint16_t dev_outer_hz, uint8_t shift, uint16_t hz_x10);
++// True while the burst draws; kicks the timer when the interrupt went silent
++bool kiss_softtx_fm_busy(void);
++// Stop at once and restore the registers (the caller unkeys after)
++void kiss_softtx_fm_stop(void);
++
++// The last/current burst's figures, for the debug link's softtx view: the tick figures
++// discriminate a slow timer (gap_max in cycles against 84 MHz), a starved handler
++// (backlog_max = sym - idx growing) and slow code (isr_max).
++typedef struct {
++	bool running;
++	uint32_t ticks;		// interrupts handled
++	uint32_t idx;		// symbols taken into the window
++	uint32_t backlog_max;	// max(sym - idx) at a tick: the worst lag behind the clock
++	uint32_t gap_max;	// max cycles between two ticks (8 us = 672)
++	uint32_t gap_min;
++	uint32_t isr_max;	// max handler cycles
++	uint32_t isr_sum;
++	uint32_t symbols;	// source symbols still to draw
++	uint32_t starts, jobs;
++	uint8_t last_code, last_speed, last_mod, last_fec;
++	uint32_t bmin, bmax, base_c;	// the bias byte range written, and its center
++	uint32_t t0, t_end;
++} kiss_softtx_stats_t;
++
++void kiss_softtx_stats(kiss_softtx_stats_t *out);
++// The radio FSM notes every job's modem code here (the softtx view shows it): which branch the
++// FSM actually took for the last job
++void kiss_softtx_note_job(uint8_t code, uint8_t speed, uint8_t mod, uint8_t fec);
++
++// The DM-32's two-point modulator constants: the bias byte at shift in SIG_CENTER moves the carrier
++// hz_x10/10 Hz a step, and the step is the radio's VCO gain, so it is calibrated per unit on air.
++// This DM-32 measured ~33 Hz a step (SDR absolute FM demodulation of the command draw, the 4800 airtx
++// profile as the scale reference); PACKET/P's bench radio ran 28.7 Hz (hz_x10 287).
++#define KISS_SOFTTX_SIG_CENTER_SHIFT	16u
++#define KISS_SOFTTX_HZ_X10		337u
++
++#endif
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -83,7 +83,7 @@
+ | **FM** | CTCSS/DCS, roger beep, 1750 Hz burst ([radio-features](docs/spec/radio-features.md)) |
+ | **Dual watch, scan, VFO** | Two channels at once; zone, VFO and dual watch scan that stops for DMR calls in progress; any frequency by hand in FM or DMR ([radio-features](docs/spec/radio-features.md)) |
+ | **Roaming** | Moves to the strongest repeater of a zone, surveying sites during idle beacons ([dmr-roaming](docs/spec/dmr-roaming.md)) |
+-| **APRS** | Position, status and messages on FM, positions over DMR to an APRS gateway; a transparent KISS TNC on the current FM channel at 1200 AFSK, 2400 QPSK, 4800 8PSK or 4800 GFSK, with FX.25, IL2P and IL2P+CRC ([aprs](docs/spec/aprs.md), [kiss-tnc](docs/spec/kiss-tnc.md)) |
++| **APRS** | Position, status and messages on FM, positions over DMR to an APRS gateway; a transparent KISS TNC on the current FM channel at 1200 AFSK, 2400 QPSK, 4800 8PSK, 4800 GFSK or 9600 GFSK, with FX.25, IL2P and IL2P+CRC ([aprs](docs/spec/aprs.md), [kiss-tnc](docs/spec/kiss-tnc.md)) |
+ | **Hotspot** | The radio is an MMDVM modem over USB, including MMDVM single frequency repeating ([mmdvm-protocol](docs/spec/mmdvm-protocol.md), [sfr](docs/spec/sfr.md)) |
+ | **USB network** | The radio is a USB network adapter that routes IP over DMR, with a status page, rigctld, KISS over TCP, APRS-IS, mDNS, TFTP and SNMP on the link ([usb-network](docs/spec/usb-network.md), [tcp-services](docs/spec/tcp-services.md)) |
+ | **Split duplex repeater** | Experimental: two radios on one MMDVM host as a full duplex repeater ([split-duplex](docs/spec/split-duplex.md)) |
+@@ -105,7 +105,7 @@
+ |---|---|---|
+ | Air interface | ETSI DMR Tier II: simplex, repeater, MMDVM SFR (single frequency repeater), repeater roaming | Standalone SFR (repeater and user roles on a channel); ETSI Tier III trunking |
+ | Text messages | ETSI IP text (the default; individual texts confirmed); Motorola TMS; ETSI short data in 7-bit, ISO 8859, UTF-8 and UTF-16; ETSI UDT text | Hytera text format |
+-| Location | Motorola LRRP location answers and ARS registration; ETSI GPS Info in voice calls (the caller's position shown with distance and bearing, ours sent from the APRS position); APRS position, status and messages on FM (Bell 202 AFSK) and positions over DMR to an APRS gateway ID; a KISS TNC on USB or TCP at 1200 AFSK, 2400 QPSK, 4800 8PSK or 4800 GFSK, with FX.25, IL2P and IL2P+CRC | NMEA from the radio's GPS receiver, ETSI UDT location reports, APRS receive and iGate on radios that can sample received audio |
++| Location | Motorola LRRP location answers and ARS registration; ETSI GPS Info in voice calls (the caller's position shown with distance and bearing, ours sent from the APRS position); APRS position, status and messages on FM (Bell 202 AFSK) and positions over DMR to an APRS gateway ID; a KISS TNC on USB or TCP at 1200 AFSK, 2400 QPSK, 4800 8PSK, 4800 GFSK or 9600 GFSK, with FX.25, IL2P and IL2P+CRC | NMEA from the radio's GPS receiver, ETSI UDT location reports, APRS receive and iGate on radios that can sample received audio |
+ | Signaling | call alert, radio check and emergency, each in the Motorola and ETSI forms; talker alias in all four ETSI formats | DTMF and 5-tone on FM |
+ | Privacy and encryption | Motorola Basic Privacy, Anytone 16-bit Basic Privacy | ARC4 and AES-256 per the DMR Association interoperability profiles |
+ | Programming | The Codeplug Editor on the web site: every RadioFoundry radio over USB or the programming cable, CSV and qdmr YAML import and export, DMR ID database and contacts from RadioID.net. qdmr, over its open-firmware codeplug protocol | an open, published native codeplug format with its own qdmr driver |
+diff --git a/tests/host/gfskTest.c b/tests/host/gfskTest.c
+--- a/tests/host/gfskTest.c
++++ b/tests/host/gfskTest.c
+@@ -11,7 +11,7 @@
+ #include "aprs/il2p.h"
+ #include "aprs/fx25.h"
+ 
+-static uint8_t got[256];
++static uint8_t got[1100];
+ static size_t want_len, got_len;
+ static int got_count;
+ 
+@@ -229,6 +229,160 @@
+ 	return 0;
+ }
+ 
++#if CONFIG_KISS_GFSK9600
++// 9600 GFSK test waveform: 2-level direct FSK at 9600 baud, 2.5 samples a symbol at 24 kHz (the FM receive copy's
++// rate), Gaussian-smoothed (BT 0.5 ~ 5-tap), a DC offset and light noise in the discriminator's units. The level
++// returns to centre after the last bit, as the keyed modulator's bias does.
++#define GFSK9600_PREROLL	600u	// 25 ms of the unsquelched audio before the carrier: the DC tracker settles
++static size_t tx_9600(const uint8_t *bits, uint32_t nbits, bool msb, int16_t *pcm, size_t max)
++{
++	uint32_t ns = GFSK9600_PREROLL + (uint32_t)((uint64_t)nbits * GFSK9600_RATE / GFSK9600_BAUD) + 8u;
++	if (ns + 4u > max)
++		return 0;
++	static int16_t lv[48000];
++	for (uint32_t n = 0; n < ns; n++) {
++		uint32_t i = (uint32_t)((uint64_t)(n - GFSK9600_PREROLL < n ? n - GFSK9600_PREROLL : 0) *
++					GFSK9600_BAUD / GFSK9600_RATE);
++		int16_t v = 0;
++		if (n >= GFSK9600_PREROLL && i < nbits) {
++			bool b = msb ? (bits[i >> 3] >> (7u - (i & 7u))) & 1u : (bits[i >> 3] >> (i & 7u)) & 1u;
++			v = b ? 12000 : -12000;
++		}
++		lv[n] = v;
++	}
++	// Gaussian 5-tap (sigma ~ 0.83 samples = 0.33 symbols), then DC and noise
++	uint32_t rng = 0x12345678u;
++	for (uint32_t n = 0; n < ns + 4u; n++) {
++		int32_t acc = 0;
++		for (int k = -2; k <= 2; k++) {
++			int32_t idx = (int32_t)n + k;
++			int16_t v = 0;
++			if (idx >= 0 && (uint32_t)idx < ns) {
++				v = lv[idx];
++			}
++			static const int wk[5] = { 1, 4, 6, 4, 1 };
++			acc += v * wk[k + 2];
++		}
++		rng = rng * 1664525u + 1013904223u;
++		int32_t noise = (int32_t)((rng >> 24) & 0xffu) - 128;
++		int32_t y = 3000 + (acc >> 4) + (noise * 3);
++		pcm[n] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
++	}
++	return ns + 4u;
++}
++
++static int test_ax25_9600(void)
++{
++	static uint8_t frame[1040], bits[4096];
++	for (size_t i = 0; i < sizeof frame; i++)
++		frame[i] = (uint8_t)(32 + i % 95);	// a 1 KiB information field
++	size_t fl = make_frame(frame, "");
++	fl += 1024;
++	memcpy(frame + fl, frame, 0);	// make_frame wrote the header; fill the info field
++	for (size_t i = 0; i < 1024; i++)
++		frame[fl - 1024 + i] = (uint8_t)(32 + i % 95);
++	want_len = fl;
++	hdlc_enc_t e;
++	hdlc_enc_init(&e, bits, sizeof bits);
++	hdlc_enc_flags(&e, 32);
++	hdlc_enc_frame(&e, frame, want_len);
++	hdlc_enc_flags(&e, 8);
++	gfsk_scramble_bits(bits, e.nbits, false);
++	static int16_t pcm[40000];
++	size_t total = tx_9600(bits, e.nbits, false, pcm, sizeof pcm / sizeof pcm[0] - GFSK9600_BLOCK_SAMPLES);
++	if (total == 0) {
++		printf("FAIL GFSK 9600 AX.25: no room\n");
++		return 1;
++	}
++	memset(pcm + total, 0, GFSK9600_BLOCK_SAMPLES * 2 * sizeof pcm[0]);
++	total += GFSK9600_BLOCK_SAMPLES * 2;
++	hdlc_dec_t d;
++	hdlc_dec_init(&d);
++	got_count = 0;
++	got_len = 0;
++	gfsk_demod_t g;
++	gfsk_demod_init(&g, GFSK9600_RATE, true, bit_hdlc, &d);
++	gfsk_demod(&g, pcm, total);
++	if (got_count != 1 || got_len != want_len || memcmp(got, frame, want_len) != 0) {
++		printf("FAIL GFSK 9600 AX.25 1 KiB: frames=%d len=%zu/%zu\n", got_count, got_len, want_len);
++		return 1;
++	}
++	printf("PASS GFSK 9600 AX.25 1 KiB (%zu samples)\n", total);
++	return 0;
++}
++
++static int test_il2p_9600(void)
++{
++	uint8_t frame[128], enc[IL2P_MAX_FRAME + 32];
++	want_len = make_frame(frame, "GFSK 9600 IL2P loopback");
++	size_t n = il2p_encode(frame, want_len, false, true, enc, sizeof enc - 16);
++	if (n == 0) {
++		printf("FAIL GFSK 9600 IL2P: encode\n");
++		return 1;
++	}
++	memset(enc + n, 0x55, 16);
++	n += 16;
++	static int16_t pcm[40000];
++	size_t total = tx_9600(enc, (uint32_t)(n * 8u), true, pcm, sizeof pcm / sizeof pcm[0] - GFSK9600_BLOCK_SAMPLES);
++	if (total == 0) {
++		printf("FAIL GFSK 9600 IL2P: no room\n");
++		return 1;
++	}
++	memset(pcm + total, 0, GFSK9600_BLOCK_SAMPLES * 2 * sizeof pcm[0]);
++	total += GFSK9600_BLOCK_SAMPLES * 2;
++	il2p_rec_t r;
++	il2p_rec_init(&r, on_frame, NULL);
++	got_count = 0;
++	got_len = 0;
++	gfsk_demod_t g;
++	gfsk_demod_init(&g, GFSK9600_RATE, false, bit_il2p, &r);
++	gfsk_demod(&g, pcm, total);
++	il2p_rec_tick(&r, IL2P_TAIL_MS + 1u);
++	if (got_count != 1 || got_len != want_len || memcmp(got, frame, want_len) != 0) {
++		printf("FAIL GFSK 9600 IL2P+CRC: frames=%d len=%zu/%zu\n", got_count, got_len, want_len);
++		return 1;
++	}
++	printf("PASS GFSK 9600 IL2P+CRC (%zu samples)\n", total);
++	return 0;
++}
++
++static int test_fx25_9600(void)
++{
++	uint8_t frame[128];
++	want_len = make_frame(frame, "GFSK 9600 FX.25 loopback");
++	uint8_t packed[1024];
++	size_t nbits = fx25_encode(frame, want_len, packed, sizeof packed * 8u);
++	if (nbits == 0) {
++		printf("FAIL GFSK 9600 FX.25: encode\n");
++		return 1;
++	}
++	memset(packed + nbits / 8u, 0x55, 8);
++	nbits += 64;
++	gfsk_scramble_bits(packed, nbits, true);
++	static int16_t pcm[40000];
++	size_t total = tx_9600(packed, (uint32_t)nbits, true, pcm, sizeof pcm / sizeof pcm[0] - GFSK9600_BLOCK_SAMPLES);
++	if (total == 0) {
++		printf("FAIL GFSK 9600 FX.25: no room\n");
++		return 1;
++	}
++	memset(pcm + total, 0, GFSK9600_BLOCK_SAMPLES * 2 * sizeof pcm[0]);
++	total += GFSK9600_BLOCK_SAMPLES * 2;
++	fx25_rec_t r;
++	fx25_rec_init(&r, on_frame, NULL);
++	got_count = 0;
++	got_len = 0;
++	gfsk_demod_t g;
++	gfsk_demod_init(&g, GFSK9600_RATE, true, bit_fx25, &r);
++	gfsk_demod(&g, pcm, total);
++	if (got_count != 1 || got_len != want_len || memcmp(got, frame, want_len) != 0) {
++		printf("FAIL GFSK 9600 FX.25: frames=%d len=%zu/%zu\n", got_count, got_len, want_len);
++		return 1;
++	}
++	printf("PASS GFSK 9600 FX.25 (%zu samples)\n", total);
++	return 0;
++}
++#endif
++
+ int main(int argc, char **argv)
+ {
+ 	if (argc >= 4 && strcmp(argv[1], "--decode") == 0)
+@@ -238,5 +392,10 @@
+ 	fail |= test_il2p(false);
+ 	fail |= test_il2p(true);
+ 	fail |= test_fx25();
++#if CONFIG_KISS_GFSK9600
++	fail |= test_ax25_9600();
++	fail |= test_il2p_9600();
++	fail |= test_fx25_9600();
++#endif
+ 	return fail;
+ }
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -299,7 +299,7 @@
+ 	$(CC) $(CFLAGS) -o $@ fx25Test.c $(CORE)/aprs/fx25.c $(CORE)/aprs/ax25.c $(CORE)/aprs/afsk.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/psk.c
+ 
+ gfskTest: gfskTest.c $(CORE)/aprs/gfsk.c $(CORE)/aprs/gfsk.h $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
+-	$(CC) $(CFLAGS) -o $@ gfskTest.c $(CORE)/aprs/gfsk.c $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
++	$(CC) $(CFLAGS) -DCONFIG_KISS_GFSK9600=1 -o $@ gfskTest.c $(CORE)/aprs/gfsk.c $(CORE)/aprs/il2p.c $(CORE)/aprs/fx25.c $(CORE)/aprs/hdlc.c $(CORE)/aprs/ax25.c
+ 
+ 
+ kissqTest: kissqTest.c $(CORE)/aprs/kissq.c $(CORE)/aprs/kissq.h
+diff --git a/tools/rfoundry_debug.py b/tools/rfoundry_debug.py
+--- a/tools/rfoundry_debug.py
++++ b/tools/rfoundry_debug.py
+@@ -206,7 +206,7 @@
+                  "storage", "dmr_ext", "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+                  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc", "net_link", "cps", "board", "audio", "t3",
+                  "t3_svc", "t3_roam", "voice_cap", "t3_msg", "t3_ra", "p25", "p25_trunk", "nxdn", "ysf", "nxdn_trunk", "m17",
+-                 "hotspot_m17"]
++                 "hotspot_m17", "softtx"]
+ 
+ OP_CHANNEL_STEP, OP_ZONE_POS, OP_ZONE, OP_VFO, OP_VFO_SET, OP_VFO_STEP, OP_POWER, OP_SQUELCH, OP_BANDWIDTH, \
+     OP_TONE, OP_MONITOR, OP_CLEAR_TEMP, OP_REPLY_CANCEL, OP_HOTSPOT_EXIT, OP_DMR_TARGET, OP_DMR_CONTACT, \
