@@ -65,7 +65,12 @@ def upgrade(tree):
         s = files[p] if p in files else p.read_text()
         files[p] = replace(s, old, new)
 
-    edit('core/aprs/aprs.h', '#define APRS_SCOPE_SAMPLES 64u', '#define APRS_SCOPE_SAMPLES 256u')
+    # the KISS-carrying builds trim the scope window to 32 for RAM; the KISS-free tree keeps
+    # upstream's 64: accept either anchor, both reach 256u
+    try:
+        edit('core/aprs/aprs.h', '#define APRS_SCOPE_SAMPLES 32u', '#define APRS_SCOPE_SAMPLES 256u')
+    except RuntimeError:
+        edit('core/aprs/aprs.h', '#define APRS_SCOPE_SAMPLES 64u', '#define APRS_SCOPE_SAMPLES 256u')
     edit('core/aprs/aprs_int.h', 'uint8_t scope_count;', 'uint16_t scope_count;')
     edit('core/aprs/aprs_ax25.c', 'aprs_s.scope_count = (uint8_t)(keep + k);',
          'aprs_s.scope_count = (uint16_t)(keep + k);')

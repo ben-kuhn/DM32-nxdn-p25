@@ -1,6 +1,247 @@
+diff --git a/config/features.mk b/config/features.mk
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -314,6 +314,9 @@
+ # audio tone (needs APRS_AFSK and the board's air provider; core/aprs/gfsk_air.c). The audio path
+ # distorts the MSK tone: 1 KiB single-shot frames fail on the peer (bringup-PLAN.md Phase 0/1).
+ CONFIG_KISS_GFSK_AIRTX ?= $(if $(filter y,$(CONFIG_APRS_AFSK)),y,n)
++# KISS GFSK 9600 (G3RUH rate): TX through the FM-keyed software modulator (kiss_softtx.c); the RX
++# side needs the 24 kHz baseband tap and is not built yet, so the mode is TX-first and off by default.
++CONFIG_KISS_GFSK9600 ?= n
+ # APRS over DMR: positions as LRRP or UDT reports to a gateway ID (core/aprs/aprs_dmr.c; needs APRS and DMR). It builds
+ # the DMR data service by itself
+ CONFIG_APRS_DMR ?= $(if $(and $(filter y,$(CONFIG_APRS)),$(filter y,$(CONFIG_DMR))),y,n)
+@@ -382,7 +385,7 @@
+ CONFIG_GPS_UTM ?= $(CONFIG_GPS_SKY)
+ 
+ 
+-FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS KISS_GFSK_AIRTX \
++FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS KISS_GFSK_AIRTX KISS_GFSK9600 \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
+ 	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR AIR_RAW UI_KAWAII MDC1200
+ 
+diff --git a/core/aprs/gfsk.h b/core/aprs/gfsk.h
+--- a/core/aprs/gfsk.h
++++ b/core/aprs/gfsk.h
+@@ -19,7 +19,8 @@
+ #define GFSK_BAUD	4800u
+ #define GFSK_CARRIER_HZ	2400u
+ #define GFSK_RATE	8000u
+-#define GFSK_MODEM_CODE	4u		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code		// the radio's FM tap rate
++#define GFSK_MODEM_CODE	4u
++#define GFSK9600_MODEM_CODE	5u	// the FM-keyed software modulator at 9600 sym/s (kiss_softtx.c)		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code		// the radio's FM tap rate
+ #define GFSK_BLOCK_SAMPLES	80u	// 80 samples = 48 bits at 4800 baud
+ #define GFSK_BLOCK_BITS		48u
+ #define GFSK_PHASES		32u
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+--- a/core/aprs/aprs_ax25.c
++++ b/core/aprs/aprs_ax25.c
+@@ -1425,7 +1425,15 @@
+ 		   mod == SETTINGS_KISS_MOD_8PSK;
+ 	bool gfsk = mod == SETTINGS_KISS_MOD_GFSK;
+ 	uint8_t psk_speed = mod == SETTINGS_KISS_MOD_QPSK_A ? 3 : mod == SETTINGS_KISS_MOD_QPSK_B ? 1 : 2;
++#if CONFIG_KISS_GFSK9600
++	// The UI speed's third slot (9600) with the GFSK modulation carries the software modulator.
++	uint8_t modem = gfsk ? (kiss && aprs_s.cfg.kiss_speed == 3 ? GFSK9600_MODEM_CODE : GFSK_MODEM_CODE) :
++			       psk ? psk_speed : 0;
++	// The modulator's view records what aprs_rf_take actually computed
++	extern void kiss_softtx_note_job(uint8_t code, uint8_t speed, uint8_t mod, uint8_t fec);
++#else
+ 	uint8_t modem = gfsk ? GFSK_MODEM_CODE : psk ? psk_speed : 0;
++#endif
+ 	if (kiss && fec != 0) {
+ 		// FEC framing: the radio wraps the AX.25 frame and hands the bits to the selected modem
+ 		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
+@@ -1550,7 +1558,9 @@
+ 			job->tones = aprs_s.tones;
+ 			job->nbits = (uint16_t)nbits;
+ 			job->kiss = true;
+-			job->kiss_speed = modem;
++			kiss_softtx_note_job(modem, aprs_s.cfg.kiss_speed, mod, fec);
++	job->kiss_speed = modem;
++	kiss_softtx_note_job(modem, aprs_s.cfg.kiss_speed, mod, 0);
+ 			job->kiss_fec = fec;
+ 			job->fullduplex = aprs_s.tnc_fullduplex;
+ 			job->persist = aprs_s.tnc_persist;
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -50,6 +50,10 @@
+ #include "air/air_session.h"	// air_tx_state_t
+ #if CONFIG_KISS_GFSK_AIRTX
+ #include "aprs/gfsk_air.h"
++#endif
++#if CONFIG_KISS_GFSK9600
++#include "aprs/gfsk.h"
++#include "kiss_softtx.h"
+ #endif
+ #endif
+ #if CONFIG_NXDN
+@@ -6987,6 +6991,9 @@
+ 		board.radio->tx_off();
+ 		sm->tx_end_ms = now_ms;
+ 	}
++#if CONFIG_KISS_GFSK9600
++	kiss_softtx_fm_stop();			// a refused or timed-out burst leaves the bias registers
++#endif
+ #if CONFIG_KISS_GFSK_AIRTX
+ 	if (air_session_is_open(&gfsk_air.session)) {
+ 		gfsk_air_close(&gfsk_air);	// after tx_off, per air_session_close's contract
+@@ -7094,6 +7101,13 @@
+ 		started = board.afsk->tx_start_psk != NULL &&
+ 			  board.afsk->tx_start_psk(sm->aprs_job.tones, sm->aprs_job.nbits, sm->aprs_job.level,
+ 						   sm->aprs_job.kiss_speed, sm->aprs_job.kiss_fec != 0);
++#if CONFIG_KISS_GFSK9600
++	} else if (sm->aprs_job.kiss_speed == GFSK9600_MODEM_CODE) {
++		// The carrier is keyed; the modulator draws the job's bits straight from its buffer
++		started = kiss_softtx_fm_start(sm->aprs_job.tones, sm->aprs_job.nbits,
++					       sm->aprs_job.kiss_fec != 0, 9600u, 3000u,
++					       KISS_SOFTTX_SIG_CENTER_SHIFT, KISS_SOFTTX_HZ_X10);
++#endif
+ 	} else if (sm->aprs_job.kiss_speed == GFSK_MODEM_CODE) {
+ #if CONFIG_KISS_GFSK_AIRTX
+ 		if (aprs_job_gfsk_air(sm)) {
+@@ -7211,10 +7225,13 @@
+ 		}
+ 		break;
+ 	case APRS_RF_SEND:
++#if CONFIG_KISS_GFSK9600
++		// The 9600 modulator ends itself after the last symbol's pulse has played out
++		if (sm->aprs_job.kiss_speed == GFSK9600_MODEM_CODE ? !kiss_softtx_fm_busy() :
+ #if CONFIG_KISS_GFSK_AIRTX
+-		// The air path's end is the session's AIR_TX_DONE, not the audio modulator's queue
+-		if (aprs_job_gfsk_air(sm) ?
+-		    gfsk_air_tx_state(&gfsk_air) == AIR_TX_DONE : !board.afsk->tx_busy()) {
++		    aprs_job_gfsk_air(sm) ? gfsk_air_tx_state(&gfsk_air) == AIR_TX_DONE :
++#endif
++		    !board.afsk->tx_busy()) {
+ #else
+ 		if (!board.afsk->tx_busy()) {
+ #endif
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8108,6 +8108,9 @@
+ 	switch (v) {
+ 	case 1: return "2400";
+ 	case 2: return "4800";
++#if CONFIG_KISS_GFSK9600
++	case 3: return "9600";
++#endif
+ 	default: return "1200";
+ 	}
+ }
+@@ -8130,6 +8133,11 @@
+ 	case 0:
+ 		out[0] = SETTINGS_KISS_MOD_AFSK;
+ 		return 1;
++#if CONFIG_KISS_GFSK9600
++	case 3:
++		out[0] = SETTINGS_KISS_MOD_GFSK;
++		return 1;
++#endif
+ 	case 1:
+ 		out[0] = SETTINGS_KISS_MOD_QPSK_B;
+ 		out[1] = SETTINGS_KISS_MOD_QPSK_A;
+@@ -8203,7 +8211,8 @@
+ 		break;
+ 	case 1: {
+ 		// Changing the speed also stores that speed's default modulation.
+-		uint8_t speed = (uint8_t)((ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) % 3);
++		uint8_t speed = (uint8_t)((ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) %
++					  (CONFIG_KISS_GFSK9600 ? 4u : 3u));
+ 		kiss_store(UI_SET_KISS_SPEED, speed);
+ 		break;
+ 	}
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -520,6 +520,10 @@
+ 		return mod == SETTINGS_KISS_MOD_QPSK_A ? SETTINGS_KISS_MOD_QPSK_A : SETTINGS_KISS_MOD_QPSK_B;
+ 	if (speed == 2)
+ 		return mod == SETTINGS_KISS_MOD_GFSK ? SETTINGS_KISS_MOD_GFSK : SETTINGS_KISS_MOD_8PSK;
++#if CONFIG_KISS_GFSK9600
++	if (speed == 3)
++		return SETTINGS_KISS_MOD_GFSK;
++#endif
+ 	return SETTINGS_KISS_MOD_AFSK;
+ }
+ static inline uint8_t settings_kiss_mod_default(uint8_t speed)
+diff --git a/core/debuglink/debuglink.h b/core/debuglink/debuglink.h
+--- a/core/debuglink/debuglink.h
++++ b/core/debuglink/debuglink.h
+@@ -63,6 +63,7 @@
+ 	DL_VIEW_NXDN_TRUNK,	// NXDN Type-C CAC and grant follower
+ 	DL_VIEW_M17,		// M17 on the channel: the call, the CAN, Codec 2's timing and the voice path counters
+ 	DL_VIEW_HOTSPOT_M17,	// the MMDVM hotspot's M17 mode as its screen shows it: the last call and its CAN
++	DL_VIEW_SOFTTX,		// the KISS software modulator's tick figures (kiss_softtx.c)
+ 	DL_VIEW_COUNT
+ };
+ #define DL_VIEW_VERSION		5	// bumped when a key changes meaning or goes away (new keys don't bump it)
+diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
+--- a/core/debuglink/debuglink_view.c
++++ b/core/debuglink/debuglink_view.c
+@@ -17,6 +17,9 @@
+ #include "radio/ref_trim.h"
+ #include "radio/tx_limit.h"
+ #include "radio/pa_keyup.h"
++#if CONFIG_KISS_GFSK9600
++#include "kiss_softtx.h"
++#endif
+ #include "storage/storage.h"
+ #if CONFIG_VOICE_CAPTURE
+ #include "dmr/ambe/ambeVoice.h"
+@@ -606,13 +609,35 @@
+ #endif
+ }
+ 
++// The KISS software modulator's figures (kiss_softtx.h): the tick gap against 84 MHz, the backlog
++// behind the clock and the handler's time say which of the three slows the drawing down.
++static void view_softtx(dl_text_t *t)
++{
++#if CONFIG_KISS_GFSK9600
++	kiss_softtx_stats_t st;
++	kiss_softtx_stats(&st);
++	dl_text(t, "softtx.running=%d\nsofttx.starts=%u\n", st.running, st.starts);
++	dl_text(t, "softtx.jobs=%u\nsofttx.last_code=%u\n", st.jobs, st.last_code);
++	dl_text(t, "softtx.last_speed=%u\nsofttx.last_mod=%u\nsofttx.last_fec=%u\n",
++		st.last_speed, st.last_mod, st.last_fec);
++	dl_text(t, "softtx.ticks=%u\nsofttx.idx=%u\nsofttx.symbols=%u\n", st.ticks, st.idx, st.symbols);
++	dl_text(t, "softtx.backlog_max=%u\n", st.backlog_max);
++	dl_text(t, "softtx.gap_max=%u\nsofttx.gap_min=%u\n", st.gap_max, st.gap_min);
++	dl_text(t, "softtx.isr_max=%u\nsofttx.isr_avg=%u\n",
++		st.isr_max, st.ticks != 0 ? st.isr_sum / st.ticks : 0);
++	dl_text(t, "softtx.t0=%u\nsofttx.t_end=%u\n", st.t0, st.t_end);
++#else
++	dl_text(t, "softtx.built=0\n");
++#endif
++}
++
+ static const char *const section_names[DL_VIEW_COUNT] = { "core", "channel", "dmr", "dmr_call", "dmr_stats", "hotspot",
+ 						  "link", "features", "dmr_data", "storage", "dmr_ext",
+ 						  "dmr_data_stats", "roam", "aprs", "aprs_set", "dmr_ip", "net", "snmp", "usrp",
+ 						  "sfr", "tasks", "crash", "watchdog", "reset", "air", "net_svc",
+ 						  "net_link", "cps", "board", "audio", "t3", "t3_svc", "t3_roam", "voice_cap", "t3_msg",
+ 						  "t3_ra", "p25", "p25_trunk", "nxdn", "ysf", "nxdn_trunk", "m17",
+-						  "hotspot_m17" };
++						  "hotspot_m17", "softtx" };
+ 
+ // The m17 section: the call heard now or the last one, and the Codec 2 voice path (m17_voice.h), whose decode and
+ // encode times say whether this core keeps up with the 20 ms blocks (docs/spec/m17.md 6). "m17.built=0" without
+@@ -834,6 +859,8 @@
+ 		break;
+ 	case DL_VIEW_HOTSPOT_M17:
+ 		view_hotspot_m17(t);
++	case DL_VIEW_SOFTTX:
++		view_softtx(t);
+ 		break;
+ 	case DL_VIEW_USRP:
+ #if CONFIG_NET_USRP
 diff --git a/platform/hrc7000/kiss_softtx.h b/platform/hrc7000/kiss_softtx.h
+new file mode 100644
 --- /dev/null
 +++ b/platform/hrc7000/kiss_softtx.h
+@@ -0,0 +1,62 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 The PACKET/P Authors
 +// Ported from PACKET/P's platform/hrc7000/air_softtx.c (docs/C4FSK-SOFT-SHAPING.md) into this fork for
@@ -34,15 +275,40 @@ diff --git a/platform/hrc7000/kiss_softtx.h b/platform/hrc7000/kiss_softtx.h
 +// Stop at once and restore the registers (the caller unkeys after)
 +void kiss_softtx_fm_stop(void);
 +
-+#endif
++// The last/current burst's figures, for the debug link's softtx view: the tick figures
++// discriminate a slow timer (gap_max in cycles against 84 MHz), a starved handler
++// (backlog_max = sym - idx growing) and slow code (isr_max).
++typedef struct {
++	bool running;
++	uint32_t ticks;		// interrupts handled
++	uint32_t idx;		// symbols taken into the window
++	uint32_t backlog_max;	// max(sym - idx) at a tick: the worst lag behind the clock
++	uint32_t gap_max;	// max cycles between two ticks (8 us = 672)
++	uint32_t gap_min;
++	uint32_t isr_max;	// max handler cycles
++	uint32_t isr_sum;
++	uint32_t symbols;	// source symbols still to draw
++	uint32_t starts, jobs;
++	uint8_t last_code, last_speed, last_mod, last_fec;
++	uint32_t t0, t_end;
++} kiss_softtx_stats_t;
++
++void kiss_softtx_stats(kiss_softtx_stats_t *out);
++// The radio FSM notes every job's modem code here (the softtx view shows it): which branch the
++// FSM actually took for the last job
++void kiss_softtx_note_job(uint8_t code, uint8_t speed, uint8_t mod, uint8_t fec);
 +
 +// The DM-32's two-point modulator constants (PACKET/P's bench; the bias byte at shift in SIG_CENTER
 +// moves the carrier about hz_x10/10 Hz a step): move to the board when another radio ports this.
 +#define KISS_SOFTTX_SIG_CENTER_SHIFT	16u
 +#define KISS_SOFTTX_HZ_X10		64u
++
++#endif
 diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
+new file mode 100644
 --- /dev/null
 +++ b/platform/hrc7000/kiss_softtx.c
+@@ -0,0 +1,203 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 The PACKET/P Authors
 +// Ported from PACKET/P's platform/hrc7000/air_softtx.c (the FM-keyed path of patches 0037/0041/0046;
@@ -87,6 +353,11 @@ diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
 +	bool msb;
 +	uint32_t mod_bias;		// RF_MOD_BIAS as it was
 +	uint32_t c_last;		// the clock at the last tick (the silence kick reads it)
++	uint32_t ticks, gap, gap_max, gap_min, backlog_max, isr_max, isr_sum;
++	uint32_t starts;		// fm_start calls (the FSM's branch taken)
++	uint32_t jobs;			// jobs noted
++	uint8_t last_code;		// the last job's modem code
++	uint8_t last_speed, last_mod, last_fec;
 +} s;
 +
 +static void kiss_softtx_end(void)
@@ -107,6 +378,14 @@ diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
 +	for (int k = 0; k < 4 && (TMR_INTSTAT(TIMER_AFSK) & 1u) != 0; k++) {
 +		hrc_timer_ack(TIMER_AFSK);
 +	}
++	s.gap = c0 - s.c_last;
++	if (s.gap > s.gap_max) {
++		s.gap_max = s.gap;
++	}
++	if (s.gap_min == 0 || s.gap < s.gap_min) {
++		s.gap_min = s.gap;
++	}
++	s.ticks++;
 +	s.c_last = c0;
 +	uint64_t pos = (uint64_t)(c0 - s.t0) * s.sym_k;	// symbols since the start, Q32
 +	uint32_t sym = (uint32_t)(pos >> 32);
@@ -120,6 +399,9 @@ diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
 +		unsigned b = k < s.n ? (s.msb ? (s.src[k >> 3] >> (7u - (k & 7u))) & 1u :
 +					      (s.src[k >> 3] >> (k & 7u))) & 1u : 0u;
 +		s.win[4] = k < s.n ? (b ? 3 : -3) : 0;
++		if (k < s.n && s.n - k > s.backlog_max) {
++			s.backlog_max = s.n - k;	// the symbols still to draw: the handler's lag
++		}
 +	}
 +	if (s.idx >= (uint32_t)s.n + 3u) {
 +		kiss_softtx_end();	// the last symbol's pulse has played out (two symbols back in the window)
@@ -135,6 +417,11 @@ diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
 +	int32_t b = s.c + steps;
 +	b = b < 0 ? 0 : b > 255 ? 255 : b;
 +	REG32(SIG_CENTER) = (s.base & ~(0xFFu << s.shift)) | ((uint32_t)b << s.shift);
++	uint32_t isr = hrc_cycles() - c0;
++	s.isr_sum += isr;
++	if (isr > s.isr_max) {
++		s.isr_max = isr;
++	}
 +}
 +
 +bool kiss_softtx_fm_start(const uint8_t *bits, uint16_t nbits, bool msb, uint32_t sym_rate,
@@ -160,6 +447,8 @@ diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
 +	memset(s.win, 0, sizeof s.win);
 +	s.t0 = s.t_end = hrc_cycles();
 +	s.c_last = s.t0;
++	s.ticks = s.gap_max = s.gap_min = s.backlog_max = s.isr_max = s.isr_sum = 0;
++	s.starts++;
 +	s.running = true;
 +	hrc_irq_register(IRQ_TIMER4, kiss_softtx_tick);
 +	hrc_irq_enable(IRQ_TIMER4, true);
@@ -189,165 +478,37 @@ diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c
 +	}
 +	hrc_irq_restore(ps);
 +}
-diff --git a/config/features.mk b/config/features.mk
---- a/config/features.mk
-+++ b/config/features.mk
-@@ -314,6 +314,9 @@
- # audio tone (needs APRS_AFSK and the board's air provider; core/aprs/gfsk_air.c). The audio path
- # distorts the MSK tone: 1 KiB single-shot frames fail on the peer (bringup-PLAN.md Phase 0/1).
- CONFIG_KISS_GFSK_AIRTX ?= $(if $(filter y,$(CONFIG_APRS_AFSK)),y,n)
-+# KISS GFSK 9600 (G3RUH rate): TX through the FM-keyed software modulator (kiss_softtx.c); the RX
-+# side needs the 24 kHz baseband tap and is not built yet, so the mode is TX-first and off by default.
-+CONFIG_KISS_GFSK9600 ?= n
- # APRS over DMR: positions as LRRP or UDT reports to a gateway ID (core/aprs/aprs_dmr.c; needs APRS and DMR). It builds
- # the DMR data service by itself
- CONFIG_APRS_DMR ?= $(if $(and $(filter y,$(CONFIG_APRS)),$(filter y,$(CONFIG_DMR))),y,n)
-@@ -382,7 +385,7 @@
- CONFIG_GPS_UTM ?= $(CONFIG_GPS_SKY)
- 
- 
--FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS KISS_GFSK_AIRTX \
-+FEATURES := USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS KISS_GFSK_AIRTX KISS_GFSK9600 \
- 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
- 	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR AIR_RAW UI_KAWAII MDC1200
- 
-diff --git a/core/aprs/gfsk.h b/core/aprs/gfsk.h
---- a/core/aprs/gfsk.h
-+++ b/core/aprs/gfsk.h
-@@ -19,7 +19,8 @@
- #define GFSK_BAUD	4800u
- #define GFSK_CARRIER_HZ	2400u
- #define GFSK_RATE	8000u
--#define GFSK_MODEM_CODE	4u		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code		// the radio's FM tap rate
-+#define GFSK_MODEM_CODE	4u
-+#define GFSK9600_MODEM_CODE	5u	// the FM-keyed software modulator at 9600 sym/s (kiss_softtx.c)		// aprs_rf_job_t.kiss_speed: GFSK instead of a PSK code		// the radio's FM tap rate
- #define GFSK_BLOCK_SAMPLES	80u	// 80 samples = 48 bits at 4800 baud
- #define GFSK_BLOCK_BITS		48u
- #define GFSK_PHASES		32u
-diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
---- a/core/aprs/aprs_ax25.c
-+++ b/core/aprs/aprs_ax25.c
-@@ -1425,7 +1425,13 @@
- 		   mod == SETTINGS_KISS_MOD_8PSK;
- 	bool gfsk = mod == SETTINGS_KISS_MOD_GFSK;
- 	uint8_t psk_speed = mod == SETTINGS_KISS_MOD_QPSK_A ? 3 : mod == SETTINGS_KISS_MOD_QPSK_B ? 1 : 2;
-+#if CONFIG_KISS_GFSK9600
-+	// The UI speed's third slot (9600) with the GFSK modulation carries the software modulator.
-+	uint8_t modem = gfsk ? (kiss && aprs_s.cfg.kiss_speed == 3 ? GFSK9600_MODEM_CODE : GFSK_MODEM_CODE) :
-+			       psk ? psk_speed : 0;
-+#else
- 	uint8_t modem = gfsk ? GFSK_MODEM_CODE : psk ? psk_speed : 0;
-+#endif
- 	if (kiss && fec != 0) {
- 		// FEC framing: the radio wraps the AX.25 frame and hands the bits to the selected modem
- 		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
-diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
---- a/core/radio/radio_sm.c
-+++ b/core/radio/radio_sm.c
-@@ -50,6 +50,10 @@
- #include "air/air_session.h"	// air_tx_state_t
- #if CONFIG_KISS_GFSK_AIRTX
- #include "aprs/gfsk_air.h"
-+#endif
-+#if CONFIG_KISS_GFSK9600
-+#include "aprs/gfsk.h"
-+#include "kiss_softtx.h"
- #endif
- #endif
- #if CONFIG_NXDN
-@@ -6987,6 +6991,9 @@
- 		board.radio->tx_off();
- 		sm->tx_end_ms = now_ms;
- 	}
-+#if CONFIG_KISS_GFSK9600
-+	kiss_softtx_fm_stop();			// a refused or timed-out burst leaves the bias registers
-+#endif
- #if CONFIG_KISS_GFSK_AIRTX
- 	if (air_session_is_open(&gfsk_air.session)) {
- 		gfsk_air_close(&gfsk_air);	// after tx_off, per air_session_close's contract
-@@ -7094,6 +7101,13 @@
- 		started = board.afsk->tx_start_psk != NULL &&
- 			  board.afsk->tx_start_psk(sm->aprs_job.tones, sm->aprs_job.nbits, sm->aprs_job.level,
- 						   sm->aprs_job.kiss_speed, sm->aprs_job.kiss_fec != 0);
-+#if CONFIG_KISS_GFSK9600
-+	} else if (sm->aprs_job.kiss_speed == GFSK9600_MODEM_CODE) {
-+		// The carrier is keyed; the modulator draws the job's bits straight from its buffer
-+		started = kiss_softtx_fm_start(sm->aprs_job.tones, sm->aprs_job.nbits,
-+					       sm->aprs_job.kiss_fec != 0, 9600u, 3000u,
-+					       KISS_SOFTTX_SIG_CENTER_SHIFT, KISS_SOFTTX_HZ_X10);
-+#endif
- 	} else if (sm->aprs_job.kiss_speed == GFSK_MODEM_CODE) {
- #if CONFIG_KISS_GFSK_AIRTX
- 		if (aprs_job_gfsk_air(sm)) {
-@@ -7211,18 +7225,29 @@
- 		}
- 		break;
- 	case APRS_RF_SEND:
-+		// The 9600 modulator ends itself after the last symbol's pulse has played out; the air
-+		// path's end is the session's AIR_TX_DONE, not the audio modulator's queue
-+		bool tx_done;
-+#if CONFIG_KISS_GFSK9600
-+		if (sm->aprs_job.kiss_speed == GFSK9600_MODEM_CODE) {
-+			tx_done = !kiss_softtx_fm_busy();
-+		} else
-+#endif
- #if CONFIG_KISS_GFSK_AIRTX
--		// The air path's end is the session's AIR_TX_DONE, not the audio modulator's queue
--		if (aprs_job_gfsk_air(sm) ?
--		    gfsk_air_tx_state(&gfsk_air) == AIR_TX_DONE : !board.afsk->tx_busy()) {
--#else
--		if (!board.afsk->tx_busy()) {
--#endif
-+		if (aprs_job_gfsk_air(sm)) {
-+			tx_done = gfsk_air_tx_state(&gfsk_air) == AIR_TX_DONE;
-+		} else
-+#endif
-+		{
-+			tx_done = !board.afsk->tx_busy();
-+		}
-+		if (tx_done) {
- 			bool keep_keyed = sm->aprs_job.kiss;
- #if CONFIG_KISS_GFSK_AIRTX
- 			// The keep-keyed path starts the next job without a release; the air session has
- 			// ended and needs a fresh prepare. Take the plain release path instead: correct
--			// first, the no-gap optimisation can follow once the mode is proven.
-+			// first, the no-gap optimisation can follow once the mode is proven. The 9600
-+			// modulator restarts per job while the carrier stays up, so it keeps keyed.
- 			keep_keyed = keep_keyed && !aprs_job_gfsk_air(sm);
- #endif
- 			if (keep_keyed) {
-diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
---- a/core/ui/ui_menus.c
-+++ b/core/ui/ui_menus.c
-@@ -8108,6 +8108,9 @@
- 	switch (v) {
- 	case 1: return "2400";
- 	case 2: return "4800";
-+#if CONFIG_KISS_GFSK9600
-+	case 3: return "9600";
-+#endif
- 	default: return "1200";
- 	}
- }
-@@ -8130,6 +8133,11 @@
- 	case 0:
- 		out[0] = SETTINGS_KISS_MOD_AFSK;
- 		return 1;
-+#if CONFIG_KISS_GFSK9600
-+	case 3:
-+		out[0] = SETTINGS_KISS_MOD_GFSK;
-+		return 1;
-+#endif
- 	case 1:
- 		out[0] = SETTINGS_KISS_MOD_QPSK_B;
- 		out[1] = SETTINGS_KISS_MOD_QPSK_A;
-@@ -8203,7 +8211,8 @@
- 		break;
- 	case 1: {
- 		// Changing the speed also stores that speed's default modulation.
--		uint8_t speed = (uint8_t)((ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) % 3);
-+		uint8_t speed = (uint8_t)((ui_svc_setting_get(UI_SET_KISS_SPEED) + 1) %
-+					  (CONFIG_KISS_GFSK9600 ? 4u : 3u));
- 		kiss_store(UI_SET_KISS_SPEED, speed);
- 		break;
- 	}
++
++void kiss_softtx_note_job(uint8_t code, uint8_t speed, uint8_t mod, uint8_t fec)
++{
++	uint32_t ps = hrc_irq_save();
++	s.jobs++;
++	s.last_code = code;
++	s.last_speed = speed;
++	s.last_mod = mod;
++	s.last_fec = fec;
++	hrc_irq_restore(ps);
++}
++
++void kiss_softtx_stats(kiss_softtx_stats_t *out)
++{
++	uint32_t ps = hrc_irq_save();
++	out->running = s.running;
++	out->starts = s.starts;
++	out->jobs = s.jobs;
++	out->last_code = s.last_code;
++	out->last_speed = s.last_speed;
++	out->last_mod = s.last_mod;
++	out->last_fec = s.last_fec;
++	out->ticks = s.ticks;
++	out->idx = s.idx;
++	out->backlog_max = s.backlog_max;
++	out->gap_max = s.gap_max;
++	out->gap_min = s.gap_min;
++	out->isr_max = s.isr_max;
++	out->isr_sum = s.isr_sum;
++	out->symbols = s.n;
++	out->t0 = s.t0;
++	out->t_end = s.t_end;
++	hrc_irq_restore(ps);
++}
