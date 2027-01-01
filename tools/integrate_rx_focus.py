@@ -207,8 +207,13 @@ static void aprs_listen_route(bool on)
     polish(tree)
     if str(ROOT / "tools") not in sys.path:
         sys.path.insert(0, str(ROOT / "tools"))
-    from integrate_data_tx import integrate as integrate_data_tx
-    integrate_data_tx(tree)
+    # Upstream's Data TX tool and the KISS series are two implementations of the same
+    # FM-audio era (like data-rx/pocsag-ric): the fork's images carry the KISS set, so the
+    # Data TX integration runs only for the KISS-free builds.
+    import os
+    if os.environ.get('NO_KISS'):
+        from integrate_data_tx import integrate as integrate_data_tx
+        integrate_data_tx(tree)
     print("RX focus: archived FT/AM AFC probe; Martin M1/M2 and FM/AM analog tools enabled")
 
 def polish(tree):

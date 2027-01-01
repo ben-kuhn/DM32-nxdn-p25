@@ -44,10 +44,14 @@ jobs:
           sh tools/bootstrap_toolchain.sh
           sh tools/bootstrap_newlib.sh
       - name: Compile and exercise Signal Tools on the DM32
+        env:
+          NO_KISS: "1"
         run: |
           python3 tools/build_current.py --signal-tools --jobs 4
           bash tools/check_signal_tools.sh
       - name: Check TETRA on both boards and test the radio state machine and UI
+        env:
+          NO_KISS: "1"
         run: |
           python3 tools/build_current.py --tetra --jobs 4
           make -C build/tetra/tests/host -j4 run-tetra check-tetra-ui

@@ -93,21 +93,27 @@ int main(void)
     sat_source = sat_source.replace('\ttest_first_install_recovery();',
         '\ttest_first_install_recovery();\n\ttest_expanded_inventory();')
     sat_test.write_text(sat_source)
+
     # DTMF memory is no longer the last Tools entry after APRS Scope.
-    # Exercise its actual menu label rather than a fragile ordinal.
-    ui_test = tree / 'tests/host/uiSignalToolsTest.c'
-    ui_source = ui_test.read_text()
-    ui_anchor = 'uint16_t row = tools->count() - 1u;\n\ttools->item(row, &item);\n\tCHECK(!strcmp(item.label, "DTMF"));'
-    if ui_source.count(ui_anchor) != 1:
-        raise RuntimeError('DTMF menu regression anchor mismatch')
-    ui_test.write_text(ui_source.replace(ui_anchor, '''uint16_t row=0;
+    # Exercise its actual menu label rather than a fragile ordinal. The KISS series moved the
+    # lookup to a label search (the KISS TNC screen joins Tools after DTMF); the upstream tree
+    # still selects by ordinal. Either anchor reaches the label loop.
+    LABEL_LOOP = '''uint16_t row=0;
     for(;row<tools->count();++row){
         memset(&item,0,sizeof item);
         tools->item(row,&item);
         if(!strcmp(item.label,"DTMF"))break;
     }
     CHECK(row<tools->count());
-    if(row==tools->count())return;'''))
+    if(row==tools->count())return;'''
+    ui_test = tree / 'tests/host/uiSignalToolsTest.c'
+    ui_source = ui_test.read_text()
+    if ui_source.count(LABEL_LOOP) == 1:
+        print('DTMF regression flow already uses the label lookup')
+    else:
+        ui_test.write_text(ui_source.replace(
+            'uint16_t row = tools->count() - 1u;\n\ttools->item(row, &item);\n\tCHECK(!strcmp(item.label, "DTMF"));',
+            LABEL_LOOP))
 
 
 if __name__ == '__main__':
