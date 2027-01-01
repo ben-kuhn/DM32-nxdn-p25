@@ -52,17 +52,26 @@ diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
  	if (kiss && fec != 0) {
  		// FEC framing: the radio wraps the AX.25 frame and hands the bits to the selected modem
  		// (1200 AFSK, or 2400/4800 PSK through tx_start_psk). IL2P and FX.25 both pack their
-@@ -1550,7 +1558,9 @@
- 			job->tones = aprs_s.tones;
+@@ -1551,6 +1559,9 @@
  			job->nbits = (uint16_t)nbits;
  			job->kiss = true;
--			job->kiss_speed = modem;
+ 			job->kiss_speed = modem;
++#if CONFIG_KISS_GFSK9600
 +			kiss_softtx_note_job(modem, aprs_s.cfg.kiss_speed, mod, fec);
-+	job->kiss_speed = modem;
-+	kiss_softtx_note_job(modem, aprs_s.cfg.kiss_speed, mod, 0);
++#endif
  			job->kiss_fec = fec;
  			job->fullduplex = aprs_s.tnc_fullduplex;
  			job->persist = aprs_s.tnc_persist;
+@@ -1643,6 +1654,9 @@
+ 	job->nbits = (uint16_t)e.nbits;
+ 	job->kiss = kiss;
+ 	job->kiss_speed = modem;
++#if CONFIG_KISS_GFSK9600
++	kiss_softtx_note_job(modem, aprs_s.cfg.kiss_speed, mod, 0);
++#endif
+ 	job->kiss_fec = 0;
+ 	job->fullduplex = kiss && aprs_s.tnc_fullduplex;
+ 	job->persist = kiss ? aprs_s.tnc_persist : APRS_CSMA_PERSIST;
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
@@ -241,7 +250,7 @@ diff --git a/platform/hrc7000/kiss_softtx.h b/platform/hrc7000/kiss_softtx.h
 new file mode 100644
 --- /dev/null
 +++ b/platform/hrc7000/kiss_softtx.h
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,65 @@
 +// SPDX-License-Identifier: MIT
 +// Copyright (c) 2026 The PACKET/P Authors
 +// Ported from PACKET/P's platform/hrc7000/air_softtx.c (docs/C4FSK-SOFT-SHAPING.md) into this fork for
@@ -298,10 +307,13 @@ new file mode 100644
 +// FSM actually took for the last job
 +void kiss_softtx_note_job(uint8_t code, uint8_t speed, uint8_t mod, uint8_t fec);
 +
-+// The DM-32's two-point modulator constants (PACKET/P's bench; the bias byte at shift in SIG_CENTER
-+// moves the carrier about hz_x10/10 Hz a step): move to the board when another radio ports this.
++// The DM-32's two-point modulator constants: the bias byte at shift in SIG_CENTER moves the carrier
++// hz_x10/10 Hz a step, and the step is the radio's VCO gain, so it is calibrated per unit on air.
++// This DM-32: a hz_x10=64 draw measured +/-3.9 kHz for the +/-3.0 kHz command (the discriminator
++// chain anchored on the 4800 airtx profile's measured 2.2 kHz), i.e. ~8.3 Hz a step; 83 lands on
++// the command (PACKET/P's bench radio ran 28.7 and carried 287).
 +#define KISS_SOFTTX_SIG_CENTER_SHIFT	16u
-+#define KISS_SOFTTX_HZ_X10		64u
++#define KISS_SOFTTX_HZ_X10		83u
 +
 +#endif
 diff --git a/platform/hrc7000/kiss_softtx.c b/platform/hrc7000/kiss_softtx.c

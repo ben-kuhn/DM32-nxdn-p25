@@ -753,14 +753,6 @@ def main():
 		# wait queue normally) and a peer's preamble flags hold the key-up off even when the squelch
 		# does not open. The receive stop moves from job-take to key-up.
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-rx-carrier.patch', cwd=tree)
-		# 9600 GFSK (Phase 3, WORK IN PROGRESS): the FM-keyed software modulator (ported from
-		# PACKET/P, MIT) plus the mode's wiring behind CONFIG_KISS_GFSK9600=n. The modulator
-		# transmits but the bench measures the symbol rate at ~1/4 the intended value
-		# (bringup-PLAN.md Phase 3); keep the failure non-fatal until that is resolved.
-		try:
-			run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600.patch', cwd=tree)
-		except Exception:
-			print('kiss-gfsk9600.patch: WIP, skipping (the rate bug is unresolved)')
 	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# Pack the final generated UI assets, without dropping languages or visual styles.
 	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
@@ -782,6 +774,14 @@ def main():
 	# so direct make, release manifests and the mode presets all see the same audio path.
 	if args.tetra_board == 'dm32':
 		run('git', 'apply', '--binary', PATCH_DIR / 'voice-mic-agc.patch', cwd=tree)
+	# 9600 GFSK (Phase 3, TX working): the FM-keyed software modulator (ported from PACKET/P, MIT)
+	# plus the mode's wiring behind CONFIG_KISS_GFSK9600=n. TX verified on air at 9600 sym/s with
+	# Dire Wolf (byte-perfect 1 KiB suite, +/-2.95 kHz measured against the +/-3.0 kHz command);
+	# the RX side (the 24 kHz baseband tap) is not built yet, so the mode stays TX-first and the
+	# gate stays off for the release image. LAST in the series: it is regenerated against the full
+	# series state, and git apply leaves partial results behind when it fails, so it is not retried.
+	if not os.environ.get('NO_KISS') and (PATCH_DIR / 'kiss-gfsk9600.patch').exists():
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600.patch', cwd=tree)
 	version = out('git', 'rev-parse', '--short=8', 'HEAD', cwd=ROOT)
 	git_time = out('git', 'log', '-1', '--format=%ct', 'HEAD', cwd=ROOT)
 	p25_phase2_options = ()
