@@ -72,15 +72,23 @@ jobs:
       - name: Build firmware
         run: python3 tools/build_current.py --jobs 4
 
+      - name: Check linked C-SKY division routines and integer coordinate conversion
+        run: |
+          set -eu
+          elf=$(find build/current/build -name 'rfoundry_dm32*.elf' -print -quit)
+          test -n "$elf"
+          python3 build/current/tests/host/div64Sim.py "$elf" --cross "$GITHUB_WORKSPACE/toolchain/bin/csky-elf-"
+          make -C build/current/tests/host run-utm
+
       - name: Build and package experimental P25 Phase 2
         env:
           NO_KISS: "1"
         run: |
           TREE=build/p25-phase2
-          python3 tools/build_current.py --tree "$TREE" --p25-phase2 --jobs 4
+          python3 tools/build_current.py --tree "$TREE" --p25-phase2 --extension units --jobs 4
           git -C "$TREE" fetch -q --depth=1 "$GITHUB_WORKSPACE" "$GITHUB_SHA"
           cd "$TREE"
-          export MAKEFLAGS="CROSS=$GITHUB_WORKSPACE/toolchain/bin/csky-elf- RFOUNDRY_PRESET=custom CONFIG_P25=y CONFIG_P25_TRUNK=y CONFIG_DMR_REPLAY=n CONFIG_AIR_RAW=n CONFIG_NET_HTTP=n CONFIG_SFR=n CONFIG_DSTAR=y CONFIG_M17=y CONFIG_MDC1200=y CONFIG_MONITOR_SCAN=y CONFIG_CW=y CONFIG_SATELLITE_TLE=n"
+          export MAKEFLAGS="CROSS=$GITHUB_WORKSPACE/toolchain/bin/csky-elf- RFOUNDRY_PRESET=custom CONFIG_P25=y CONFIG_P25_TRUNK=y CONFIG_UNITS=y CONFIG_DMR_REPLAY=n CONFIG_AIR_RAW=n CONFIG_NET_HTTP=n CONFIG_SFR=n CONFIG_DSTAR=y CONFIG_M17=y CONFIG_MDC1200=y CONFIG_MONITOR_SCAN=y CONFIG_CW=y CONFIG_SATELLITE_TLE=n"
           python3 tools/release.py --board dm32 --version "${GITHUB_SHA:0:8}-p25p2" --git "$GITHUB_SHA"
           python3 "$GITHUB_WORKSPACE/tools/package_p25_phase2.py" --source dist --out dist \
             --board dm32 --git "$GITHUB_SHA"
@@ -151,7 +159,7 @@ jobs:
         run: |
           set -eu
           T=build/current/tests/host
-          tests="radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw radioCoreTestCwAprs cwAudioTest hrc7000FmRxTest radioListenBandsTestMonitor uiSignalToolsTest"
+          tests="radioCoreTestMonitor radioCoreTestCw radioCoreTestMonitorCw radioCoreTestCwAprs cwAudioTest hrc7000FmRxTest radioListenBandsTestMonitor uiSignalToolsTest rtcCalendarTest"
           python3 "$T/cwRequestTest.py" --sanitize
           make -C "$T" -j4 $tests
           for t in $tests; do
@@ -293,6 +301,8 @@ jobs:
           name: rfoundry-dm32-${{ steps.package.outputs.version }}
           path: dist/*
 
+      # Success starts dm32-languages.yml. The flasher requires dm32-languages.zip,
+      # so only the language workflow notifies it after uploading the complete set.
       - name: Publish the release
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         env:
@@ -329,17 +339,4 @@ jobs:
           else
             gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest \
               --title "${TITLE:-NXDN-P25-DM32 $VERSION}" --notes-file notes.md
-          fi
-
-      # Optional: with a token that may run workflows in dm32-web-cps-flasher (secret FLASHER_TOKEN), the flasher
-      # updates right away; without it, its Sync firmware workflow finds the release on its next scheduled check
-      - name: Tell the web flasher
-        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.FLASHER_TOKEN }}
-        run: |
-          if [ -n "$GH_TOKEN" ]; then
-            gh workflow run sync-firmware.yml --repo donttellmeimcute/dm32-web-cps-flasher
-          else
-            echo "No FLASHER_TOKEN: the flasher picks the release up on its next scheduled check"
           fi

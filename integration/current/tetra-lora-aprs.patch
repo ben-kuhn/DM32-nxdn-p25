@@ -1,0 +1,3283 @@
+diff --git a/Makefile b/Makefile
+--- a/Makefile
++++ b/Makefile
+@@ -107,6 +107,9 @@
+ CORE_DIRS += core/air core/fec
+ ifeq ($(CONFIG_TETRA),y)
+ CORE_DIRS += core/tetra
++endif
++ifeq ($(CONFIG_LORA_TX),y)
++CORE_DIRS += core/lora
+ endif
+ endif
+ ifneq ($(filter y,$(CONFIG_AIR_AES) $(CONFIG_STARTUP_PIN)),)
+diff --git a/boards/dm32/lora_fd6818.h b/boards/dm32/lora_fd6818.h
+new file mode 100644
+--- /dev/null
++++ b/boards/dm32/lora_fd6818.h
+@@ -0,0 +1,42 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 M17Forge contributors
++// Copyright (c) 2026 lyra XE1POC (changes)
++// The FD6818 variants have opposite polarity and different measured deviation.
++// The driver limits the requested shift to +/- 75 kHz.
++#ifndef DM32_LORA_FD6818_H
++#define DM32_LORA_FD6818_H
++#include <stdbool.h>
++#include <stdint.h>
++
++#define LORA_MHZ_PER_UNIT	24358u		// 25184 * 120.9 / 125, from the 433.400 MHz sweep capture
++#define LORA_MHZ_PER_UNIT_B	24412u		// M17Forge 2c321fdf: FD6818 setup B, measured at 433.775 MHz
++#define LORA_UNITS_Q12		((256000u * 4096u + LORA_MHZ_PER_UNIT / 2u) / LORA_MHZ_PER_UNIT)
++
++static inline uint16_t lora_dev_word(bool rf_b, int32_t hz)
++{
++	uint32_t magnitude = (uint32_t)(hz < 0 ? -hz : hz);
++	uint32_t u = rf_b ? (uint32_t)((uint64_t)magnitude * 256000u / LORA_MHZ_PER_UNIT_B) :
++		(magnitude * LORA_UNITS_Q12 + 2048u) >> 12;	// 1/256 unit
++	uint8_t e = 8;
++
++	while (e < 15u && u >= 512u * 256u) {
++		u >>= 1;
++		e++;
++	}
++	while (e > 0u && u < 256u * 256u) {
++		u <<= 1;
++		e--;
++	}
++	u = (u + 128u) >> 8;
++	u = u < 256u ? 256u : u > 511u ? 511u : u;
++	return (uint16_t)(((hz < 0) != rf_b ? 0x1000u : 0x3000u) | (uint32_t)e << 8 | (u & 0xFFu));
++}
++
++static inline int32_t lora_dev_hz16(bool rf_b, uint16_t w)	// the word's frequency, 1/16 Hz
++{
++	uint32_t unit = rf_b ? LORA_MHZ_PER_UNIT_B : LORA_MHZ_PER_UNIT;
++	int32_t v = (int32_t)(((uint64_t)(256u + (w & 0xFFu)) << (w >> 8 & 15u)) * unit / 16000u);
++	return ((w & 0x2000u) != 0) != rf_b ? v : -v;
++}
++
++#endif
+diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -17,6 +17,15 @@
+ #include "modem/hrc7000/hrc7000.h"
+ #include "fm_rx_audio.h"
+ #include "hrc_afsk.h"
++#if CONFIG_LORA_TX
++#include "lora/lora_tx.h"
++#include "lora_fd6818.h"
++#if CONFIG_WATCHDOG
++#include "app/watchdog.h"
++#endif
++#include "FreeRTOS.h"
++#include "task.h"
++#endif
+ #include "radio/ref_trim.h"
+ #include "radio/pa_keyup.h"
+ #if CONFIG_MONITOR_SCAN && CONFIG_SUBTONE
+@@ -163,6 +172,11 @@
+ static void speaker_source(void);
+ static void rx_gate(void);
+ static void ring_play(void);
++#if CONFIG_LORA_TX
++static uint8_t lora_kept[LORA_LEN_MAX], lora_kept_len;
++static bool lora_done;
++static void lora_play(void);
++#endif
+ static void amp(uint8_t who, bool on);
+ static void tx_tone_side(bool on);
+ 
+@@ -386,14 +400,45 @@
+ 	return wide_rx ? (uint16_t)(fd.variant->bw_dmr | FD6818_BW_WIDEST) : fd.variant->bw_dmr;
+ }
+ 
++#if CONFIG_LORA_TX
++// Select the FD6818 mixer only for LoRa. TETRA keeps the existing wide FM path.
++static uint8_t lora_tap;
++
++static bool dm32_lora_tap(uint8_t tap)
++{
++	if (wide_rx || (tap != HAL_WIDE_IF && tap != HAL_WIDE_FM))
++		return false;
++	lora_tap = tap;
++	return true;
++}
++#endif
++
+ static void air_wide(bool on)
+ {
+ 	wide_rx = on;
+ 	fd6818_set_bandwidth(&fd, dmr_bw());
++#if CONFIG_LORA_TX
++	if (lora_tap == HAL_WIDE_IF) {
++		static uint16_t af, volume, afc;
++		if (on) {
++			af = fd6818_read(&fd, FD6818_REG_AF);
++			volume = fd6818_read(&fd, FD6818_REG_VOLUME);
++			afc = fd6818_read(&fd, 0x73u);
++		}
++		fd6818_write(&fd, FD6818_REG_AF, on ? 0x6440u : af);
++		fd6818_write(&fd, FD6818_REG_VOLUME, on ? 0xB0FFu : volume);
++		fd6818_write(&fd, 0x73u, on ? (uint16_t)(afc | 0x10u) : afc);
++		return;
++	}
++#endif
+ 	fd6818_write(&fd, FD6818_REG_AF, on ? FD6818_AF_WIDE : FD6818_AF_FM);
+ }
+ 
+-static const hrc_dmr_board_t dmr_board = { .air_wide = air_wide, .burst = &rf_board, .tx_end = dmr_tx_end, .listen_split = true,
++static const hrc_dmr_board_t dmr_board = {
++#if CONFIG_LORA_TX
++	.air_wide_tap = dm32_lora_tap,
++#endif
++	.air_wide = air_wide, .burst = &rf_board, .tx_end = dmr_tx_end, .listen_split = true,
+ 	.air_verified = true };
+ 
+ // Per-burst keying off (task level): waits for the RF task to finish the burst it is in and leave the RF receiving
+@@ -901,7 +946,11 @@
+ 		hrc7000_set_subtone(&modem, true, c7_tone(tone != NULL ? tone->type : TONE_NONE),
+ 			tone != NULL ? tone->value : 0);	// before FM_PTT: the modem takes the DCS code then
+ 		hrc7000_fm_tx(&modem, tx_wide);
++#if CONFIG_LORA_TX
++		hrc_pin_write(PIN_MIC_PATH, lora_kept_len == 0);
++#else
+ 		hrc_pin_write(PIN_MIC_PATH, true);
++#endif
+ 		fd6818_set_bandwidth(&fd, fm_bw_reg(bw));
+ 		fd6818_set_state(&fd, FD6818_STATE_TX);
+ 		fd6818_tx_audio(&fd, true);
+@@ -916,6 +965,12 @@
+ 		pa_key();
+ 	}
+ 	ring_play();
++#if CONFIG_LORA_TX
++	if (lora_kept_len && mode == RADIO_MODE_FM) {
++		hal_delay_ms(100);
++		lora_play();
++	}
++#endif
+ 	return true;
+ }
+ 
+@@ -1309,7 +1364,94 @@
+ }
+ #endif
+ 
++#if CONFIG_LORA_TX
++// The FD6818's DCS generator with a constant code is a steady level into the modulator, down to DC, and 0x40 scales it:
++// b11:8 an exponent, b7:0 a mantissa, b13:12 the sign (3 up, 1 down). The synthesizer stays locked and phase continuous.
++#define LORA_FD_DCS_CODE	0x0FFFu
++#define LORA_FD_DCS_ON		0x887Fu		// b15 on, b11 24 bits, the gain
++#define LORA_STEP_US		190u
++
++static bool tx_lora(const uint8_t *p, uint8_t len)
++{
++	bool was = lora_done;
++
++	lora_kept_len = 0;
++	lora_done = false;
++	if (len == 0u)
++		return was;
++	if (p == NULL || len < 2u || len > sizeof lora_kept || transmitting || rf_unlocked)
++		return false;
++	memcpy(lora_kept, p, len);
++	lora_kept_len = len;
++	return true;
++}
++
++// The kept packet, on the carrier just keyed. Each step corrects the phase the last ones left (the word's rounding,
++// another task's turn)
++static void lora_play(void)
++{
++	static uint16_t syms[LORA_SYMS_MAX];
++	uint16_t n = lora_symbols(lora_kept, lora_kept_len, syms);
++
++	lora_kept_len = 0;
++	uint16_t r40 = fd6818_read(&fd, FD6818_REG_BAND_B), r51 = fd6818_read(&fd, FD6818_REG_SUBAUDIO);
++	uint16_t r07 = fd6818_read(&fd, FD6818_REG_CTCSS_FREQ);
++	// The modem's own FM (the microphone, on the reference too) off
++	hrc_pin_write(PIN_MIC_PATH, false);
++	hrc7000_wr(&modem, C7_FM_PTT, 0);
++	fd6818_tx_audio(&fd, false);
++	fd6818_write(&fd, FD6818_REG_BAND_B, lora_dev_word(rf_b, -62500));
++	fd6818_write(&fd, FD6818_REG_CTCSS_FREQ, 0x0AD7);
++	fd6818_write(&fd, FD6818_REG_DCS_CODE, LORA_FD_DCS_CODE);
++	fd6818_write(&fd, FD6818_REG_DCS_CODE, 0x8000u | LORA_FD_DCS_CODE);
++	fd6818_write(&fd, FD6818_REG_SUBAUDIO, LORA_FD_DCS_ON);
++	// The audio path takes some 200 ms to come to rest after the mute: 300 Hz of it at this deviation
++	hal_delay_ms(250);
++
++	UBaseType_t prio = uxTaskPriorityGet(NULL);
++	vTaskPrioritySet(NULL, configMAX_PRIORITIES - 1);	// another task's turn costs the chirp
++	const uint32_t air = lora_air_us(n) * 16u, step = LORA_STEP_US * 16u;	// 1/16 us
++	uint32_t t0 = hrc_cycles(), t = 0, last = 0, due = 0, phase = 0;
++	int32_t set = lora_dev_hz16(rf_b, lora_dev_word(rf_b, -62500));
++#if CONFIG_WATCHDOG
++	// The idle task cannot run during these chirps. Feed only while this bounded burst is progressing.
++	const uint32_t feed_interval = 1000000u * 16u;
++	uint32_t next_feed = feed_interval;
++	watchdog_kick(hal_millis());
++#endif
++	while (transmitting && (t = (hrc_cycles() - t0) / 21u * 4u) < air) {
++		if (t < due)
++			continue;
++		phase += (uint32_t)(((int64_t)set * (int64_t)(t - last) * 1099512) >> 16);	// 2^32 / 1e6 / 256
++		last = t;
++		due = t + step;
++		uint32_t end = due < air ? due : air - 1u;
++		int32_t ff = lora_offset_hz(syms, n, (t + (end - t) / 2u) / 16u);
++		uint32_t ahead = (uint32_t)(((int64_t)ff * step * 17592186) >> 16);
++		int32_t err = (int32_t)(lora_phase(syms, n, end) - phase - ahead);	// cycles / 2^32
++		int32_t hz = ff + (int32_t)((int64_t)err * 1000000 / (int32_t)LORA_STEP_US >> 32);
++		uint16_t w = lora_dev_word(rf_b, hz > 75000 ? 75000 : hz < -75000 ? -75000 : hz);
++		fd6818_write(&fd, FD6818_REG_BAND_B, w);
++		set = lora_dev_hz16(rf_b, w);
++#if CONFIG_WATCHDOG
++		if (t >= next_feed) {
++			watchdog_kick(hal_millis());
++			next_feed += feed_interval;
++		}
++#endif
++	}
++	vTaskPrioritySet(NULL, prio);
++	lora_done = t >= air;
++	fd6818_write(&fd, FD6818_REG_SUBAUDIO, r51);
++	fd6818_write(&fd, FD6818_REG_CTCSS_FREQ, r07);
++	fd6818_write(&fd, FD6818_REG_BAND_B, r40);	// the carrier stays until the key is up, unmodulated
++}
++#endif
++
+ const hal_radio_t dm32_radio = {
++#if CONFIG_LORA_TX
++	.tx_lora = tx_lora,
++#endif
+ #if CONFIG_SCAN
+ 	.scan_status = scan_status,
+ #endif
+diff --git a/config/features.mk b/config/features.mk
+--- a/config/features.mk
++++ b/config/features.mk
+@@ -367,6 +367,8 @@
+ # diagnostics: debug link commands that open an air interface session and move raw symbols, for bench tests (needs an
+ # air-framed mode such as P25 or NXDN, and DEBUGLINK; docs/spec/debuglink.md)
+ CONFIG_TETRA ?= n
++# Only the DM32/36 build with the shared TETRA wide receiver and APRS can use this tool.
++CONFIG_LORA_TX ?= $(if $(and $(filter y,$(CONFIG_TETRA)),$(filter y,$(CONFIG_APRS_RX)),$(filter dm32 dm36,$(BOARD))),y,n)
+ CONFIG_AIR_RAW ?= n
+ # P25 trunked: the codec of its systems and channels (docs/spec/p25-codeplug.md 3), a control channel decoded and voice
+ # channel grants followed, and where the system allows it registration, voice requests and transmit on the grant
+@@ -383,7 +385,7 @@
+ CONFIG_AIR_RX_ADAPT ?= n
+ FEATURES := AIR_RX_ADAPT RTC USB_SERIAL_REQUEST FM SUBTONE TONE_SCAN DMR DMR_CRC_DIAG DMR_PRIVACY DMR_TALKER_ALIAS DMR_GPS DMR_SMS DMR_TMS DMR_ARS DMR_LRRP DMR_SIGNALING DMR_EMERGENCY DMR_ROAMING DMR_TRUNK DMR_TRUNK_TX DMR_TRUNK_SUPL DMR_TRUNK_GW VOICE_CAPTURE DMR_REPLAY DMR_IP_GATEWAY ZONE_SHARE DMR_UDP_COMPRESS NET_TCP NET_KISS NET_HTTP NET_HTTP_GZIP NET_WEBCTL NET_RIGCTL NET_APRSIS NET_USRP MDNS TFTP TFTP_IDDB IDDB_COMPACT DMR_CONTROL_STATION SNMP SFR SFR_DUALPATH_RX SFR_CWID TASK_STACKS \
+ 	USB HOSTLINK USB_NETWORK NET_PPP HOTSPOT HOTSPOT_SPLIT DEBUGLINK CPS_OPENFW CPS_FAST VFO VFO_FM VFO_DMR DIAG BACKLIGHT_TEST FONT_XL FONT_AA FONT_BIG LANG_ES LANG_IT LANG_FR LANG_ZH LANG_DEFAULT_ES LANG_DEFAULT_IT LANG_DEFAULT_FR LANG_DEFAULT_ZH UI_COLOR UI_SETTINGS STARTUP_PIN SCAN DUAL_WATCH BEEP DIGITAL_RX_TRIM FM_TX_TONES DTMF \
+-	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR TETRA AIR_RAW UI_KAWAII MDC1200
++	RX_EXT RX_EXT_ON AIR_AES VOX REF_TRIM BATTERY_SAVE VIBRATE GPS AUDIO_PROBE STUB_ENTRY NAND_STORAGE CRASH_LOG CRASH_SCREEN CRASH_REPORT WATCHDOG FAULT_TRACE AM_RX BCAST_FM SPLASH_IMAGE APRS APRS_AFSK APRS_DMR APRS_RX APRS_IGATE GPS_SKY GPS_UTM KEY_ASSIGN CHANNEL_LIST CHANNEL_EDIT ZONE_EDIT CONTACT_EDIT VOLUME_BAR P25 P25_TRUNK P25_DES NXDN NXDN_SCRAMBLER YSF M17 DSTAR TETRA LORA_TX AIR_RAW UI_KAWAII MDC1200
+ 
+ FEATURES += P25_ADP
+ # The panel's width in pixels: the display class the board's board.toml names (hardware.gallery = "160x128", the width
+diff --git a/core/codeplug/codeplug_kv.h b/core/codeplug/codeplug_kv.h
+--- a/core/codeplug/codeplug_kv.h
++++ b/core/codeplug/codeplug_kv.h
+@@ -54,6 +54,7 @@
+ // 0x1E00..0x1EFF is reserved for zone priorities in this firmware.
+ #define CODEPLUG_KEY_TETRA 0x2100u  // 16 memories
+ #define CODEPLUG_KEY_TETRA_STATE 0x2110u
++#define CODEPLUG_KEY_LORA 0x2111u	// foreground LoRa APRS tool
+ #define CODEPLUG_KEY_P25_LIST 0x1F00u	// optional P25 members 33 through 64, one record per RX list
+ 
+ // How a key's value is encoded (docs/spec/codeplug-settings.md 3.1): the encoding, never a width. A type is never
+diff --git a/core/config.h b/core/config.h
+--- a/core/config.h
++++ b/core/config.h
+@@ -425,6 +425,9 @@
+ #ifndef CONFIG_P25_TRUNK
+ #define CONFIG_P25_TRUNK		0
+ #endif
++#ifndef CONFIG_LORA_TX
++#define CONFIG_LORA_TX 0
++#endif
+ #ifndef CONFIG_TETRA
+ #define CONFIG_TETRA 0
+ #endif
+diff --git a/core/lora/lora_rx.c b/core/lora/lora_rx.c
+new file mode 100644
+--- /dev/null
++++ b/core/lora/lora_rx.c
+@@ -0,0 +1,749 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2022 Tapparel Joachim @EPFL,TCL (github.com/tapparelj/gr-lora_sdr: the coding, undone here)
++// Copyright (c) 2026 M17Forge contributors
++// LoRa through a narrow window (lora_rx.h). A block of one symbol is correlated with an up-chirp, all its shifts at
++// once: in the spectrum a chirp of 125 kHz in 32.768 ms is a flat band with the phase n * n / 8192 turns at the bin n
++#include <string.h>
++#include "lora/lora_rx.h"
++
++#ifndef LORA_THR
++#define LORA_THR	(4u * 256u)
++#endif
++enum { SEARCH, DOWN, DATA };
++#define N	LORA_RX_N
++#define M	LORA_RX_FFT
++
++static const int16_t quarter[65] = {	// a quarter of a sine, Q14
++	0, 402, 804, 1205, 1606, 2006, 2404, 2801, 3196, 3590, 3981, 4370, 4756, 5139, 5520, 5897, 6270, 6639, 7005, 7366,
++	7723, 8076, 8423, 8765, 9102, 9434, 9760, 10080, 10394, 10702, 11003, 11297, 11585, 11866, 12140, 12406, 12665, 12916,
++	13160, 13395, 13623, 13842, 14053, 14256, 14449, 14635, 14811, 14978, 15137, 15286, 15426, 15557, 15679, 15791, 15893,
++	15986, 16069, 16143, 16207, 16261, 16305, 16340, 16364, 16379, 16384 };
++
++void lora_rx_open(lora_rx_t *m, uint32_t mhz, int16_t tuned_hz, lora_rx_fn fn, void *ctx)
++{
++	memset(m, 0, sizeof *m);
++	m->mhz = mhz;
++	m->tuned_hz = tuned_hz;
++	m->fn = fn;
++	m->ctx = ctx;
++	for (unsigned i = 0; i < M / 4u; i++) {
++		int32_t a = quarter[i >> 3], b = quarter[(i >> 3) + 1u];
++
++		m->sine[i] = (int16_t)(a + (((b - a) * (int32_t)(i & 7u) + 4) >> 3));
++	}
++	m->sine[M / 4u] = 16384;
++	for (unsigned i = 0; i <= LORA_RX_BINS / LORA_RX_BAND; i++)
++		m->gain[i] = 64;
++}
++
++static uint32_t mag(int32_t v) { return (uint32_t)(v ^ v >> 31); }	// or one less
++
++static int32_t sine(const lora_rx_t *m, unsigned a)	// a: M a turn
++{
++	a &= M - 1u;
++	if (a >= M / 2u)
++		return a > 3u * M / 4u ? -m->sine[M - a] : -m->sine[a - M / 2u];
++	return m->sine[a > M / 4u ? M / 2u - a : a];
++}
++
++// The two at 0 and h, the second turned by c + i s; what they leave, for the next stage's room
++static inline uint32_t butterfly(int16_t *re, int16_t *im, unsigned h, int32_t c, int32_t s, unsigned sh)
++{
++	int32_t p = re[h], q = im[h], u = re[0], v = im[0], x = (p * c - q * s) >> 14, y = (p * s + q * c) >> 14;
++	int32_t e = (u + x) >> sh, f = (v + y) >> sh, g = (u - x) >> sh, w = (v - y) >> sh;
++
++	re[0] = (int16_t)e;
++	im[0] = (int16_t)f;
++	re[h] = (int16_t)g;
++	im[h] = (int16_t)w;
++	return mag(e) | mag(f) | mag(g) | mag(w);
++}
++
++// In place, 2^bits points; halved at a stage only when it could overflow
++static void fft(lora_rx_t *m, unsigned bits, bool inverse)
++{
++	int16_t *re = m->re, *im = m->im;
++	unsigned n = 1u << bits, turn = M >> bits;
++
++	for (unsigned i = 1, j = 0; i < n; i++) {
++		unsigned b = n >> 1;
++
++		for (; j & b; b >>= 1)
++			j ^= b;
++		j ^= b;
++		if (i < j) {
++			int16_t t = re[i];
++
++			re[i] = re[j];
++			re[j] = t;
++			t = im[i];
++			im[i] = im[j];
++			im[j] = t;
++		}
++	}
++	uint32_t top = 0;
++
++	for (unsigned i = 0; i < n; i++)
++		top |= mag(re[i]) | mag(im[i]);
++	for (unsigned h = 1, stage = 0; h < n; h *= 2u, stage++) {
++		unsigned sh = top < 0x3400u ? 0u : top < 0x6800u ? 1u : 2u;	// 1 + sqrt 2 times it still fits
++
++		top = 0;
++		for (unsigned i = 0; i < n; i += 2u * h) {		// no turn: no product
++			unsigned j = i + h;
++			int32_t x = re[j], y = im[j], u = re[i], v = im[i];
++
++			re[i] = (int16_t)((u + x) >> sh);
++			im[i] = (int16_t)((v + y) >> sh);
++			re[j] = (int16_t)((u - x) >> sh);
++			im[j] = (int16_t)((v - y) >> sh);
++			top |= mag(re[i]) | mag(im[i]) | mag(re[j]) | mag(im[j]);
++		}
++		// k and k + h / 2 are a quarter turn apart: one look at the table for both
++		unsigned half = h / 2u, step = (n / 2u >> stage) * turn;
++
++		for (unsigned k = 0; k < half; k++) {
++			int32_t c = m->sine[M / 4u - k * step], s = inverse ? m->sine[k * step] : -m->sine[k * step];
++
++			if (k != 0)
++				for (unsigned i = k; i < n; i += 2u * h)
++					top |= butterfly(re + i, im + i, h, c, s, sh);
++			for (unsigned i = k + half; i < n; i += 2u * h)
++				top |= inverse ? butterfly(re + i, im + i, h, -s, c, sh) : butterfly(re + i, im + i, h, s, -c, sh);
++		}
++	}
++}
++
++static uint32_t root(uint32_t v)
++{
++	uint32_t r = 0;
++
++	for (uint32_t b = 1u << 15; b != 0; b >>= 1)
++		if ((r | b) * (r | b) <= v)
++			r |= b;
++	return r;
++}
++
++// The radio's filter falls 25 dB and more towards the window's ends, on the signal and on the noise alike, so each
++// band is worth the same once the noise is level in it: the receiver learns the filter from the noise, each radio its
++// own. From the search's own spectrum
++static void learn(lora_rx_t *m)
++{
++	uint32_t top = 1;
++
++	for (unsigned i = 0; i < LORA_RX_BINS / LORA_RX_BAND; i++) {
++		uint32_t e = 0;
++
++		for (unsigned k = i * LORA_RX_BAND; k < (i + 1u) * LORA_RX_BAND; k++) {
++			int32_t a = m->re[k], b = m->im[k];
++
++			e += (uint32_t)(a * a + b * b) / LORA_RX_BAND;
++		}
++		// Blocks are scaled apart: each counts by its shape, the total put to 2^24 below
++		m->re[N / 2u + 2u * i] = (int16_t)(e >> 16);	// unused bins: the window ends before
++		m->im[N / 2u + 2u * i] = (int16_t)(uint16_t)e;
++		top += e >> 5;
++	}
++	for (unsigned i = 0; i < LORA_RX_BINS / LORA_RX_BAND; i++) {
++		uint32_t e = (uint32_t)(uint16_t)m->re[N / 2u + 2u * i] << 16 | (uint16_t)m->im[N / 2u + 2u * i];
++		uint32_t v = (uint32_t)(((uint64_t)e << 20) / top);
++
++		m->hush[i] = m->hush[i] == 0 ? v : m->hush[i] - m->hush[i] / 16u + v / 16u;
++	}
++	uint32_t ref = root(m->hush[0]);
++
++	for (unsigned i = 0; i < LORA_RX_BINS / LORA_RX_BAND; i++) {
++		uint32_t r = root(m->hush[i]), g = r == 0 ? 64u * 64u : ref * 64u / r;
++
++		m->gain[i] = (uint16_t)(g > 64u * 64u ? 64u * 64u : g);
++	}
++	m->gain[LORA_RX_BINS / LORA_RX_BAND] = m->gain[LORA_RX_BINS / LORA_RX_BAND - 1u];
++}
++
++// The gain at bin b: a band's holds at its middle
++static int32_t level(const lora_rx_t *m, unsigned b)
++{
++	unsigned at = b + LORA_RX_BAND / 2u, i = at / LORA_RX_BAND, f = at % LORA_RX_BAND;
++	int32_t a = m->gain[i == 0 ? 0 : i - 1u], c = m->gain[i];
++
++	return a + (c - a) * (int32_t)f / (int32_t)LORA_RX_BAND;
++}
++
++// The N samples from at, correlated with an up-chirp at every sample, p chips (a quarter of a sample) on, or at every
++// half sample (fine, p 0): the power, in re as unsigned. Its mean over the points is given back, 129 to 256
++static uint32_t correlate(lora_rx_t *m, uint32_t at, int32_t p, bool fine)
++{
++	unsigned pts = fine ? M : N;
++	int32_t top = 1, mean = 0;
++	unsigned sh = 0;
++	uint32_t e = 0;
++
++	for (unsigned i = 0; i < N; i++)
++		mean += m->ring[(at + i) & (LORA_RX_RING - 1u)];
++	mean /= (int32_t)N;
++	for (unsigned i = 0; i < N; i++) {
++		int32_t v = m->ring[(at + i) & (LORA_RX_RING - 1u)] - mean;
++
++		top |= v < 0 ? -v : v;
++	}
++	while (top << (sh + 1u) < 0x2000)
++		sh++;
++	for (unsigned i = 0; i < N; i++) {
++		int32_t v = (m->ring[(at + i) & (LORA_RX_RING - 1u)] - mean) * (1 << sh);
++
++		// The sender's part of a turn a symbol taken away: a symbol that crosses the window at its two ends would
++		// come in halves that cancel
++		unsigned a = (unsigned)((m->turn * (int32_t)i) >> 15);
++
++		m->re[i] = (int16_t)((v * sine(m, a + M / 4u)) >> 14);
++		m->im[i] = (int16_t)(-(v * sine(m, a)) >> 14);
++	}
++	fft(m, 10, false);
++	if (m->state == SEARCH)
++		learn(m);
++	// The bins -BINS to BINS alone, level and turned
++	if (fine) {
++		memcpy(&m->re[M - LORA_RX_BINS], &m->re[N - LORA_RX_BINS], LORA_RX_BINS * sizeof m->re[0]);
++		memcpy(&m->im[M - LORA_RX_BINS], &m->im[N - LORA_RX_BINS], LORA_RX_BINS * sizeof m->im[0]);
++	}
++	memset(&m->re[LORA_RX_BINS], 0, (pts - 2u * LORA_RX_BINS) * sizeof m->re[0]);
++	memset(&m->im[LORA_RX_BINS], 0, (pts - 2u * LORA_RX_BINS) * sizeof m->im[0]);
++	top = 1;
++	for (unsigned i = 0; i < 2u * LORA_RX_BINS; i++) {
++		unsigned j = i < LORA_RX_BINS ? i : pts - 2u * LORA_RX_BINS + i, b = i < LORA_RX_BINS ? i : 2u * LORA_RX_BINS - i;
++		// n * n / 8192 of a turn and n * p / 4096, in M ths
++		unsigned a = (unsigned)(((int32_t)(b * b) + 2 * (i < LORA_RX_BINS ? (int32_t)b : -(int32_t)b) * p) >> 2);
++		int32_t c = sine(m, a + M / 4u), s = sine(m, a), g = level(m, b), x = m->re[j] * g / 64, y = m->im[j] * g / 64;
++
++		x = x > 23000 ? 23000 : x < -23000 ? -23000 : x;
++		y = y > 23000 ? 23000 : y < -23000 ? -23000 : y;
++		int32_t u = (x * c - y * s) >> 15, v = (x * s + y * c) >> 15;	// halved: turned, it can grow
++
++		if (b & 1u) {				// half a symbol: the place found is the chirp's start
++			u = -u;
++			v = -v;
++		}
++
++		m->re[j] = (int16_t)u;
++		m->im[j] = (int16_t)v;
++		top |= (u < 0 ? -u : u) | (v < 0 ? -v : v);
++	}
++	fft(m, fine ? 11 : 10, true);
++	top = 1;
++	for (unsigned i = 0; i < pts; i++) {
++		int32_t a = m->re[i], b = m->im[i];
++
++		e += (uint32_t)(a * a + b * b) / pts;
++	}
++	m->at_re = m->re[m->peak & (M - 1u)];
++	m->at_im = m->im[m->peak & (M - 1u)];
++	for (sh = 0; (e >> sh) > 256u; sh++)		// the mean to 128 .. 256
++		;
++	for (unsigned i = 0; i < pts; i++) {
++		int32_t a = m->re[i], b = m->im[i];
++		uint32_t v = (uint32_t)(a * a + b * b) >> sh;
++
++		((uint16_t *)m->re)[i] = (uint16_t)(v > 0xFFFFu ? 0xFFFFu : v);
++	}
++	return e >> sh;
++}
++
++static uint32_t power(const lora_rx_t *m, unsigned i) { return ((const uint16_t *)m->re)[i & (M - 1u)]; }
++
++// The strongest within r half samples of c, and where
++static uint32_t near(const lora_rx_t *m, unsigned c, int r, uint16_t *where)
++{
++	uint32_t top = 0;
++
++	for (int d = -r; d <= r; d++) {
++		uint32_t v = power(m, c + (unsigned)d);
++
++		if (v >= top) {
++			top = v;
++			*where = (uint16_t)((c + (unsigned)d) & (M - 1u));
++		}
++	}
++	return top;
++}
++
++// A preamble may be here, its chirps from at on
++static void align(lora_rx_t *m, uint32_t at)
++{
++	m->tries++;
++	m->state = DOWN;
++	m->blocks = 0;
++	m->calm = 0;
++	m->next = at;
++	m->peak = 0;
++	m->best = 0;
++	m->run = 0;
++	m->units = 5 * 64 * 64;
++	m->sum_re = m->sum_im = 0;
++	m->was_re = m->was_im = 0;
++	memset(m->fine, 0, sizeof m->fine);
++	m->lead[0] = 0;				// one of its chirps has been; nothing more has
++	m->lead[1] = m->lead[2] = m->lead[3] = -3 * 64 * 64;
++	memset(m->was, 0, sizeof m->was);
++}
++
++// A preamble repeats: its place is the same in every block, whatever that block's start is
++static void search(lora_rx_t *m)
++{
++	uint32_t mean = correlate(m, m->next, 0, false), top = 0;
++	unsigned at = 0;
++
++	if (mean == 0)
++		mean = 1;
++	for (unsigned i = 0; i < N; i++) {
++		uint32_t v = power(m, i) * 256u / mean;
++
++		v = m->sum[i] - m->sum[i] / 4u + (v > 16000u ? 16000u : v) / 4u;	// in means x 256
++		m->sum[i] = (uint16_t)v;
++		if (v > top) {
++			top = v;
++			at = i;
++		}
++	}
++	m->next += N;
++	if (top < LORA_THR)
++		return;
++	align(m, m->next - N + at);
++}
++
++// Of a turn of 65536, to a 64th or better
++static int16_t angle(int32_t x, int32_t y)
++{
++	uint32_t a = mag(x), b = mag(y);
++	int32_t t;
++
++	while ((a | b) >> 15) {
++		a >>= 1;
++		b >>= 1;
++	}
++	if (a == 0 && b == 0)
++		return 0;
++	t = a >= b ? (int32_t)(b * 8192u / a) : (int32_t)(a * 8192u / b);	// an eighth, with the bow put back:
++	t += (t * (8192 - t) >> 13) * 2235 >> 13;			// 0.273 of x (1 - x)
++	if (a < b)
++		t = 16384 - t;
++	if (x < 0)
++		t = 32768 - t;
++	return (int16_t)(uint16_t)(y < 0 ? -t : t);
++}
++
++static int shift(unsigned at) { return at >= M / 2u ? (int)at - (int)M : (int)at; }
++
++// In step with the preamble: until the network's word, 8 and 16 chips on, and two down-chirps have come. On one branch
++// a down-chirp looks like an up-chirp, only at its own place: as far to the other side as the sender's frequency is off
++static void await_down(lora_rx_t *m)
++{
++	uint32_t mean = correlate(m, m->next, 0, true), top = 1, unit, both = 0;
++	unsigned most = 0;
++	int32_t here, all;
++	uint16_t w, x = 0;
++
++	for (unsigned i = 0; i < M; i++)
++		if (power(m, i) > top) {
++			top = power(m, i);
++			most = i;
++		}
++	unit = top / (mean ? mean : 1u);
++	unit = (unit > 64u ? 64u : unit) * 64u;			// a block's worth, shared out by the power at each place
++	if (m->blocks == 0 && near(m, 0, 3, &w) * 2u > top)
++		m->peak = w;
++	// The turn from one chirp of the preamble to the next
++	if (m->blocks > 0 && power(m, m->peak) * 3u > top) {
++		int32_t a = m->at_re, b = m->at_im;
++
++		while (mag(a) + mag(b) > 1023u) {
++			a /= 2;
++			b /= 2;
++		}
++		m->sum_re += a * m->was_re + b * m->was_im;
++		m->sum_im += b * m->was_re - a * m->was_im;
++		m->was_re = (int16_t)a;
++		m->was_im = (int16_t)b;
++	} else {
++		m->was_re = m->was_im = 0;
++	}
++	for (unsigned i = 0; i < 2u * LORA_RX_OFF + 1u; i++) {
++		uint32_t v = power(m, m->peak + M + i - LORA_RX_OFF) * unit / top;
++
++		if (v + m->was[i] > both) {
++			both = v + m->was[i];
++			x = (uint16_t)((m->peak + M + i - LORA_RX_OFF) & (M - 1u));
++		}
++		m->was[i] = (uint16_t)v;
++	}
++	// Three blocks running with their strongest at one place, and not the preamble's: noise had been taken for one, and
++	// this is a real one
++	int from = shift((most - m->peak) & (M - 1u)), moved = shift((most - m->run_at) & (M - 1u));
++
++	if (from >= -3 && from <= 3)
++		m->run = 0;
++	else
++		m->run = m->run != 0 && moved >= -1 && moved <= 1 ? (uint8_t)(m->run + 1u) : 1u;
++	m->run_at = (uint16_t)most;
++	if (m->run == 3u) {
++		align(m, m->next + N + (uint32_t)(int32_t)(shift(most) >> 1));
++		return;
++	}
++	all = (int32_t)both + m->lead[3];
++	m->lead[3] = m->lead[2];
++	here = (int32_t)(power(m, m->peak) * unit / top);
++	if (here * 2 > (int32_t)unit)
++		for (unsigned i = 0; i < 3; i++)
++			m->fine[i] += power(m, m->peak + M + i - 1u) * unit / top;
++	m->lead[2] = m->lead[1] + (int32_t)(near(m, m->peak + M - 8u, 1, &w) * unit / top) - here;
++	m->lead[1] = m->lead[0] + (int32_t)(near(m, m->peak + M - 4u, 1, &w) * unit / top) - here;
++	m->lead[0] = here;
++	// lead: a preamble's chirp, and the word's first, and its second, and that a block ago. One more of the preamble's
++	// chirps doesn't pass for the word
++	m->next += N;
++	m->blocks++;
++	if (m->best > 14 * 64 && all < m->best) {
++		// The block before was the second down-chirp: the data begin a quarter symbol after it
++		int up = shift(m->peak), dn = shift(m->best_at), start = up + dn;	// quarter samples from the blocks' start
++
++		m->pkt.off_hz = (int16_t)((dn - up) * 61 / 2 - m->tuned_hz);	// 16 us at 3.81 MHz/s, both ways
++		m->next = m->next - N + N / 4u + (uint32_t)(int32_t)(start >> 2);
++		// To the chip, half a point: the preamble's own chirps together, a parabola through the three
++		int32_t a = (int32_t)m->fine[0], b = (int32_t)m->fine[1], c = (int32_t)m->fine[2], e = 2 * b - a - c;
++		int part = e <= 0 ? 0 : 4 * (c - a) > e ? 1 : 4 * (a - c) > e ? -1 : 0;
++
++		m->peak = (uint16_t)((unsigned)(2 * up + part - 4 * (start >> 2)) & (2u * M - 1u));
++		// The sender's chirps come from the oscillator of its carrier: as far off, in proportion. 1 / 65536 of a chip
++		m->drift = 0;
++		m->drift_by = -m->pkt.off_hz * 268 / (int32_t)m->mhz;
++		m->turn = angle(m->sum_re, m->sum_im);
++		m->state = DATA;
++		m->cols = 8;
++		m->late = m->beside = 0;
++		m->col = 0;
++		m->nib = 0;
++		m->total = 5;
++		return;
++	}
++	// Two fifths of what the last five blocks' strongest places have: a preamble going on gets one
++	m->units = m->units - m->units / 5 + (int32_t)unit;
++	if (all > m->best && all * 5 > m->units * 2) {
++		m->best = all;
++		m->best_at = x;
++	}
++	// Nothing at the preamble's place five times running (the word and the down-chirps are four): it was noise
++	m->calm = here * 3 > (int32_t)unit ? 0u : (uint8_t)(m->calm + 1u);
++	if (m->blocks > 14u || m->calm > 4u) {
++		m->state = SEARCH;
++		memset(m->sum, 0, sizeof m->sum);
++	}
++}
++
++// What each of a symbol's bits is worth: the strongest place with it 1 less the strongest with it 0
++static int32_t shift4(unsigned at) { return at >= M ? (int32_t)at - 2 * (int32_t)M : (int32_t)at; }
++
++// The points before the block's start at which the value d crosses: a parity bit and a zero, then Gray's order undone.
++// Sent as g + 1 chips, g a multiple of 4: it crosses that much earlier
++static unsigned place(unsigned d)
++{
++	unsigned v = d ^ d >> 8, g;
++
++	v ^= v >> 4;
++	v ^= v >> 2;
++	v ^= v >> 1;
++	g = (d << 1 | (v & 1u)) << 1;
++	g ^= g >> 8;
++	g ^= g >> 4;
++	g ^= g >> 2;
++	g ^= g >> 1;
++	return g / 4u;
++}
++
++// Three points running, the chirp at the middle one
++static void lean(lora_rx_t *m, int32_t before, int32_t at, int32_t after)
++{
++	m->late += after - before;
++	m->beside += at + (after > before ? after : before);
++}
++
++static void symbol(lora_rx_t *m)
++{
++	uint16_t one[LORA_RX_ROWS] = { 0 }, zero[LORA_RX_ROWS] = { 0 }, top = 0;
++	unsigned most = N;
++
++	m->drift += m->drift_by;
++	(void)correlate(m, m->next, shift4(m->peak) - 1 + ((m->drift + 0x8000) >> 16), false);
++	for (unsigned d = 0; d < 1u << LORA_RX_ROWS; d++) {
++		uint16_t w = (uint16_t)power(m, (N - place(d)) & (N - 1u));
++
++		if (m->cols == 5u) {
++			m->word[m->col][d] = (uint8_t)root(w);
++			continue;
++		}
++		if (w > top) {
++			top = w;
++			most = N - place(d);
++		}
++		for (unsigned j = 0; j < LORA_RX_ROWS; j++) {
++			uint16_t *t = d >> (LORA_RX_ROWS - 1u - j) & 1u ? &one[j] : &zero[j];
++
++			if (w > *t)
++				*t = w;
++		}
++	}
++	if (m->cols != 5u)		// the strongest is right nearly always
++		lean(m, (int32_t)root(power(m, (most - 1u) & (N - 1u))), (int32_t)root(top), (int32_t)root(power(m, (most + 1u) & (N - 1u))));
++	for (unsigned j = 0; j < LORA_RX_ROWS; j++)
++		m->soft[m->col][j] = (int16_t)(((int32_t)one[j] - zero[j]) / 4);
++}
++
++static unsigned bit(unsigned v, unsigned i) { return v >> i & 1u; }
++
++static unsigned code(unsigned n, unsigned cols)
++{
++	unsigned a = bit(n, 0), b = bit(n, 1), c = bit(n, 2), d = bit(n, 3), w = a << 3 | b << 2 | c << 1 | d;
++
++	if (cols == 5u)
++		return w << 1 | (a ^ b ^ c ^ d);
++	return (w << 4 | (a ^ b ^ c) << 3 | (b ^ c ^ d) << 2 | (a ^ b ^ d) << 1 | (a ^ c ^ d)) >> (8u - cols);
++}
++
++static void finish(lora_rx_t *m)
++{
++	m->state = SEARCH;
++	m->turn = 0;
++	memset(m->sum, 0, sizeof m->sum);
++	if (m->total > 5u) {
++		m->pkt.crc_ok = m->got_crc == m->crc;
++		m->packets += m->pkt.crc_ok;
++		m->fn(&m->pkt, m->ctx);
++	}
++}
++
++static void nibble(lora_rx_t *m, unsigned v)
++{
++	unsigned i = m->nib++;
++
++	if (i < 5u) {
++		m->head5[i] = (uint8_t)v;
++		if (i == 4u) {
++			unsigned a = m->head5[0], b = m->head5[1], c = m->head5[2], w3, len = a << 4 | b;
++
++			w3 = (bit(a, 3) ^ bit(b, 3) ^ bit(b, 2) ^ bit(b, 1) ^ bit(c, 0)) << 3 |
++			     (bit(a, 2) ^ bit(b, 3) ^ bit(b, 0) ^ bit(c, 3) ^ bit(c, 1)) << 2 |
++			     (bit(a, 1) ^ bit(b, 2) ^ bit(b, 0) ^ bit(c, 2) ^ bit(c, 1) ^ bit(c, 0)) << 1 |
++			     (bit(a, 0) ^ bit(b, 1) ^ bit(c, 3) ^ bit(c, 2) ^ bit(c, 1) ^ bit(c, 0));
++			if (m->head5[3] != (bit(a, 3) ^ bit(a, 2) ^ bit(a, 1) ^ bit(a, 0)) || v != w3 || !(c & 1u) || len < 3u ||
++			    c >> 1 < 1u || c >> 1 > 4u) {
++				m->total = 5;
++				finish(m);		// nothing of ours
++				return;
++			}
++			m->heads++;
++			m->pkt.len = (uint8_t)len;
++			m->total = (uint16_t)(5u + 2u * len + 4u);
++			m->white = 0xFF;
++			m->crc = m->got_crc = 0;
++		}
++		return;
++	}
++	i -= 5u;
++	unsigned len = m->pkt.len;
++
++	if (i < 2u * len) {
++		uint8_t *p = &m->pkt.p[i / 2u];
++
++		if (!(i & 1u)) {
++			*p = (uint8_t)v;
++			return;
++		}
++		*p = (uint8_t)((*p | v << 4) ^ m->white);
++		m->white = (uint8_t)(m->white << 1 | (bit(m->white, 7) ^ bit(m->white, 5) ^ bit(m->white, 4) ^ bit(m->white, 3)));
++		if (i / 2u + 2u < len) {
++			m->crc ^= (uint16_t)(*p << 8);
++			for (unsigned b = 0; b < 8; b++)
++				m->crc = (uint16_t)(m->crc << 1 ^ (m->crc & 0x8000u ? 0x1021u : 0u));
++		} else {
++			m->crc ^= i / 2u + 1u == len ? *p : (uint16_t)(*p << 8);
++		}
++	} else {
++		m->got_crc |= (uint16_t)(v << 4u * (i - 2u * len));
++	}
++}
++
++// At 4/5 the interleaver leaves the block's five values, each turned by its column, adding to nothing: any four say the
++// fifth. So the block is decoded whole: the best sum with four of each value's likeliest and the fifth they ask for
++#ifndef KEPT
++#define KEPT	4u
++#endif
++static unsigned turned(unsigned d, unsigned i) { return (d << i | d >> (LORA_RX_ROWS - i)) & ((1u << LORA_RX_ROWS) - 1u); }
++
++static void block5(const lora_rx_t *m, uint16_t v[5])
++{
++	uint16_t like[5][KEPT];
++	unsigned top = 0;
++
++	for (unsigned i = 0; i < 5u; i++) {
++		const uint8_t *w = m->word[i];
++		unsigned n = 0;
++
++		for (unsigned d = 0; d < 1u << LORA_RX_ROWS; d++) {
++			unsigned k = n;
++
++			if (n == KEPT && w[d] <= w[like[i][n - 1u]])
++				continue;
++			if (n == KEPT)
++				k--;
++			else
++				n++;
++			for (; k > 0 && w[like[i][k - 1u]] < w[d]; k--)
++				like[i][k] = like[i][k - 1u];
++			like[i][k] = (uint16_t)d;
++		}
++	}
++	for (unsigned x = 0; x < 5u; x++) {
++		unsigned o[4], n = 0;
++
++		for (unsigned i = 0; i < 5u; i++)
++			if (i != x)
++				o[n++] = i;
++		for (unsigned a = 0; a < KEPT; a++)
++			for (unsigned b = 0; b < KEPT; b++) {
++				unsigned da = like[o[0]][a], db = like[o[1]][b], s2 = m->word[o[0]][da] + m->word[o[1]][db];
++				unsigned x2 = turned(da, o[0]) ^ turned(db, o[1]);
++
++				for (unsigned c = 0; c < KEPT; c++) {
++					unsigned dc = like[o[2]][c], s3 = s2 + m->word[o[2]][dc], x3 = x2 ^ turned(dc, o[2]);
++
++					for (unsigned e = 0; e < KEPT; e++) {
++						unsigned de = like[o[3]][e], q = x3 ^ turned(de, o[3]);
++						unsigned dx = turned(q, (LORA_RX_ROWS - x) % LORA_RX_ROWS);
++						unsigned s = s3 + m->word[o[3]][de] + m->word[x][dx];
++
++						if (s > top) {
++							top = s;
++							v[o[0]] = (uint16_t)turned(da, o[0]);
++							v[o[1]] = (uint16_t)turned(db, o[1]);
++							v[o[2]] = (uint16_t)turned(dc, o[2]);
++							v[o[3]] = (uint16_t)turned(de, o[3]);
++							v[x] = (uint16_t)q;
++						}
++					}
++				}
++			}
++	}
++}
++
++// The row of word for the place h points before the block's start: symbol() the other way round
++static unsigned row_of(unsigned h)
++{
++	unsigned g = (h & (N - 1u)) * 4u;
++
++	return (g ^ g >> 1) >> 2 & ((1u << LORA_RX_ROWS) - 1u);
++}
++
++// The sender's clock against ours: its carrier tells it only when both of each radio's come from one crystal. What a
++// block was read as says where its chirps were; the points on both sides of them say how far off that is
++static void follow(lora_rx_t *m)
++{
++	int32_t by = m->late * 4 * 1024 / (m->beside + 1) * 64;		// of a chip, 4 a point
++
++	by = by > 65536 ? 65536 : by < -65536 ? -65536 : by;
++	m->drift += by / 2;
++	m->drift_by += by / 32;
++	m->late = m->beside = 0;
++}
++
++static void data(lora_rx_t *m)
++{
++	uint16_t v5[5] = { 0 };
++
++	symbol(m);
++	m->next += N;
++	if (++m->col < m->cols)
++		return;
++	m->col = 0;
++	if (m->cols == 5u) {
++		block5(m, v5);
++		for (unsigned i = 0; i < 5u; i++) {
++			unsigned d = turned(v5[i], (LORA_RX_ROWS - i) % LORA_RX_ROWS), h = place(d);
++
++			lean(m, m->word[i][row_of(h + 1u)], m->word[i][d], m->word[i][row_of(h - 1u)]);
++		}
++	}
++	follow(m);
++	for (unsigned r = 0; r < LORA_RX_ROWS && m->state == DATA; r++) {
++		int32_t top = INT32_MIN;
++		unsigned best = bit(v5[0], r) | bit(v5[1], r) << 1 | bit(v5[2], r) << 2 | bit(v5[3], r) << 3;
++
++		for (unsigned n = 0; n < 16 && m->cols != 5u; n++) {
++			unsigned w = code(n, m->cols);
++			int32_t s = 0;
++
++			for (unsigned i = 0; i < m->cols; i++) {	// the diagonal interleaver
++				int32_t v = m->soft[i][(i + 2u * LORA_RX_ROWS - r - 1u) % LORA_RX_ROWS];
++
++				s += bit(w, m->cols - 1u - i) ? v : -v;
++			}
++			if (s > top) {
++				top = s;
++				best = n;
++			}
++		}
++		if (m->nib < 5u || m->nib < m->total)
++			nibble(m, best);
++	}
++	if (m->state != DATA)
++		return;
++	m->cols = (uint8_t)(4u + (m->head5[2] >> 1));
++	if (m->nib >= m->total)
++		finish(m);
++}
++
++void lora_rx_feed(lora_rx_t *m, const int16_t *x, uint16_t n)
++{
++	for (uint16_t i = 0; i < n; i++) {
++		int32_t a = m->in[0], b = m->in[1], c = m->in[2], d = x[i];
++
++		m->in[0] = (int16_t)b;
++		m->in[1] = (int16_t)c;
++		m->in[2] = (int16_t)d;
++		// 125 out of 128: a cubic through the four around it
++		if (m->frac >= 125u) {
++			m->frac = (uint8_t)(m->frac - 125u);
++			continue;
++		}
++		int32_t f = m->frac * 131;	// Q14
++		int32_t c1 = c - a / 3 - b / 2 - d / 6, c2 = (a + c) / 2 - b, c3 = (d - a) / 6 + (b - c) / 2, y;
++
++		y = (c3 * f) >> 14;
++		y = ((y + c2) * f) >> 14;
++		y = (((y + c1) * f) >> 14) + b;
++		m->ring[m->head & (LORA_RX_RING - 1u)] = (int16_t)(y > 32767 ? 32767 : y < -32768 ? -32768 : y);
++		m->frac = (uint8_t)(m->frac + 3u);
++		__sync_synchronize();		// the sample before its count, for the other task
++		m->head++;
++	}
++}
++
++bool lora_rx_work(lora_rx_t *m)
++{
++	uint32_t have = m->head - m->next;
++
++	if ((int32_t)have < (int32_t)N)
++		return false;
++	__sync_synchronize();
++	if (have > LORA_RX_RING - 64u) {		// written over: what was under way is lost
++		m->lost++;
++		m->next = m->head - N;
++		m->state = SEARCH;
++		m->turn = 0;
++		memset(m->sum, 0, sizeof m->sum);
++	}
++	if (m->state == SEARCH)
++		search(m);
++	else if (m->state == DOWN)
++		await_down(m);
++	else
++		data(m);
++	return true;
++}
+diff --git a/core/lora/lora_rx.h b/core/lora/lora_rx.h
+new file mode 100644
+--- /dev/null
++++ b/core/lora/lora_rx.h
+@@ -0,0 +1,76 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 M17Forge contributors
++// LoRa packets (spreading factor 12, 125 kHz, explicit header) from a receiver only about 22 kHz wide: one mixer branch
++// at 32 kHz. Each chirp crosses the narrow window for 6 of its 33 ms, and where it does tells the symbol
++#ifndef LORA_RX_H
++#define LORA_RX_H
++
++#include <stdbool.h>
++#include <stdint.h>
++
++#define LORA_RX_HZ	32000u
++#define LORA_RX_N	1024u		// samples a symbol, at 31250 a second: 32 us each
++#define LORA_RX_FFT	2048u		// the correlation, two points a sample
++#define LORA_RX_RING	4096u
++#ifndef LORA_RX_BINS
++#define LORA_RX_BINS	432u		// the window's half: 13.2 kHz, a multiple of LORA_RX_BAND
++#endif
++#define LORA_RX_BAND	16u		// bins that share a gain
++#define LORA_RX_OFF	224u		// half samples a down-chirp's place may differ: 6.8 kHz off
++#define LORA_RX_ROWS	10u		// bits a symbol
++#define LORA_RX_LEN	255u
++
++typedef struct {
++	uint8_t p[LORA_RX_LEN];		// without the CRC
++	uint8_t len;
++	bool crc_ok;
++	int16_t off_hz;			// the sender's frequency less ours
++} lora_rx_packet_t;
++
++typedef void (*lora_rx_fn)(const lora_rx_packet_t *p, void *ctx);
++
++typedef struct {
++	lora_rx_fn fn;
++	void *ctx;
++	int16_t sine[LORA_RX_FFT / 4u + 1u];
++	int16_t in[3];			// the resampler's
++	uint8_t frac;			// 125ths
++	int16_t ring[LORA_RX_RING];
++	volatile uint32_t head;		// samples written, the feeder's
++	uint32_t next;			// where the block due begins
++	int16_t re[LORA_RX_FFT], im[LORA_RX_FFT];
++	uint32_t hush[LORA_RX_BINS / LORA_RX_BAND];	// the noise's power in each band, averaged while nothing comes
++	uint16_t gain[LORA_RX_BINS / LORA_RX_BAND + 1u];	// what makes them equal, 1 / 64
++	uint8_t state, calm, blocks, cols, col;
++	uint16_t sum[LORA_RX_N];	// the preamble's search: the correlation's power, fading
++	uint16_t peak;			// where the up-chirp sits in an aligned block: half samples, then chips
++	uint16_t was[2u * LORA_RX_OFF + 1u];
++	uint32_t mhz;
++	int16_t tuned_hz;
++	int32_t drift, drift_by;	// the chirps' place as the packet goes on, and a symbol's worth: 65536ths of a chip
++	int16_t at_re, at_im, was_re, was_im;
++	int32_t sum_re, sum_im;
++	int32_t turn;			// of the carrier, a symbol: 65536ths, the whole ones left out
++	int32_t lead[4], best, units;
++	uint32_t fine[3];		// around the place, the preamble's chirps added
++	uint16_t best_at, run_at;	// run: blocks one after another with their strongest at run_at
++	uint8_t run;
++	int32_t late, beside;		// a block's: how its chirps lean to the point after them, and out of how much
++	int16_t soft[8][LORA_RX_ROWS];
++	uint8_t word[5][1u << LORA_RX_ROWS];	// at coding rate 4/5, each value's amplitude in the block's symbols
++	uint16_t nib, total;		// nibbles read, and to read
++	uint8_t head5[5], white;
++	uint16_t crc, got_crc;
++	lora_rx_packet_t pkt;
++	uint32_t tries, heads, packets, lost;
++} lora_rx_t;
++
++// mhz: the channel. tuned_hz: how far under it the radio is tuned
++void lora_rx_open(lora_rx_t *m, uint32_t mhz, int16_t tuned_hz, lora_rx_fn fn, void *ctx);
++// The feeder's task: samples at LORA_RX_HZ. Light
++void lora_rx_feed(lora_rx_t *m, const int16_t *x, uint16_t n);
++// Another task, or the same: one symbol's worth, false when there is none yet. Within 90 ms of its samples; fn is
++// called from here
++bool lora_rx_work(lora_rx_t *m);
++
++#endif
+diff --git a/core/lora/lora_tool.c b/core/lora/lora_tool.c
+new file mode 100644
+--- /dev/null
++++ b/core/lora/lora_tool.c
+@@ -0,0 +1,935 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 M17Forge contributors
++// Copyright (c) 2026 lyra XE1POC (changes)
++// LoRa APRS, SF12 / 125 kHz. This tool is linked with the firmware. Its working
++// buffers share the vocoder window with TETRA, only while this screen is open.
++#pragma GCC optimize("Os")	// the receiver is core/lora
++#include <string.h>
++#include "FreeRTOS.h"
++#include "task.h"
++#include "config.h"
++#if CONFIG_LORA_TX
++#include "board.h"
++#include "hal_time.h"
++#include "lora/lora_tool.h"
++#include "aprs/aprs.h"
++#include "aprs/aprs_beacon.h"
++#include "aprs/aprs_fmt.h"
++#include "codeplug/codeplug_kv.h"
++#include "lora/lora_rx.h"
++#include "position/position.h"
++
++#include "radio/radio.h"
++#include "settings/settings.h"
++#include "storage/storage.h"
++#include "ui/ui_app.h"
++#include "ui/ui_nav.h"
++#include "ui/ui_screens.h"
++#include "ui/ui_svc_aprs.h"
++#include "ui/fmt.h"
++#include "ui/font.h"
++#include "ui/gfx.h"
++#include "ui/i18n.h"
++
++#define CHANNEL_HZ	433775000u
++#define CHANNEL_UK_HZ	439912500u
++#define UNDER_HZ	2000		// tuned under it: one branch can't tell the two sides of its own frequency
++#define KEEP		16u
++#define TEXT		160u
++#define STACK		2560u
++
++typedef struct {
++	char text[TEXT];		// CALL>DEST,PATH:information
++	uint32_t ms;
++	int32_t lat, lon;
++	int16_t off_hz;
++	uint16_t heard;
++	uint8_t call;			// the call's length
++	bool place;
++} heard_t;
++
++typedef struct {
++	lora_rx_t rx;
++	uint64_t stack[STACK / 8u];
++	heard_t kept[KEEP];
++	heard_t hearing;
++	lora_packet_t packet;
++	aprs_view_t beacon_view;
++	aprs_view_t ui_view;
++	char info[128];
++	settings_t radio_settings;
++} lora_work_t;
++
++static lora_work_t *work;
++static volatile bool wanted;
++static heard_t one;			// the UI's copy
++static volatile uint32_t seq, total;
++static volatile uint8_t nkept;
++static uint32_t feed_us;		// the provider's, since since_us
++static volatile uint32_t work_us, busy_us, span_us;
++static uint32_t since_us;
++static bool running;			// the radio task's
++static TaskHandle_t worker;
++static volatile bool stop, stopped;
++static volatile uint32_t tuned_hz;
++static uint8_t at;			// in the order shown: newest first
++static bool detail;
++
++#define STANDING_S	900u		// SmartBeaconing: standing still, or with no speed to go by
++#define TURN_S		30u
++enum { B_NONE, B_ASKED, B_SENT, B_FAILED, B_NO_CALL, B_NO_POSITION };
++enum { R_SEND, R_MESSAGES, R_WHEN, R_COMMENT, R_EACH, R_ALTITUDE, R_SYMBOL, R_SSID, R_PATH, R_POWER, R_CHANNEL, R_CUSTOM, R_POSITION_FORMAT, ROWS };
++enum { S_NO_ALTITUDE = 1, S_DIRECT = 2, S_UK = 4, S_UNCOMPRESSED = 8 };
++#define LORA_SAVED_HZ		0x1fffffffu
++#define LORA_SAVED_UK		(1u << 29)
++#define LORA_SAVED_CUSTOM	(1u << 30)
++#define LORA_SAVED_VALID	(1u << 31)
++
++static const uint8_t minutes[] = { 0, 2, 5, 10, 15, 20, 30 };
++#define FIXED	((uint8_t)sizeof minutes)
++#define WHENS	((uint8_t)(FIXED + 3u))		// then on foot, by bicycle, by car
++static const aprs_beacon_cfg_t moving[3] = {
++#define MOVING(fast, slow, deg, slope)	{ .auto_on = true, .interval_s = STANDING_S, .smart = true, .fast_kmh = (fast), \
++	.slow_kmh = (slow), .fast_s = 60, .slow_s = STANDING_S, .turn_deg = (deg), .turn_slope = (slope), .turn_s = TURN_S, \
++	.min_s = TURN_S }
++	MOVING(15, 2, 25, 60), MOVING(40, 5, 20, 120), MOVING(100, 8, 15, 300),
++};
++static const uint8_t eachs[] = { 1, 2, 5, 10 };
++
++// What is kept (CODEPLUG_KEY_LORA)
++typedef struct {
++	uint8_t when;			// into minutes, or FIXED and up
++	uint8_t power, flags, each;	// flags: S_*; the comment goes in one of eachs[each] beacons
++	char comment[CODEPLUG_NAME_LEN + 1];
++	uint8_t custom_on;
++	uint32_t custom_hz;
++} settings_kept_t;
++
++static settings_kept_t set, saved;
++static bool page;			// the beacon's is shown, on this row
++static uint8_t row;
++static bool editing_frequency;
++static uint8_t frequency_digits;
++static uint32_t frequency_value;
++static volatile bool send_now, ready;	// ready: the settings are read
++static volatile uint8_t came;		// B_*, the last beacon's
++static bool asked_beacon;
++static uint32_t looked_ms, count;
++static volatile uint32_t beacon_ms, sent;
++static aprs_beacon_t plan;
++
++static void put_mhz(sbuf_t *b, uint32_t hz)
++{
++	sb_u32(b, hz / 1000000u, 3);
++	sb_chr(b, '.');
++	sb_u32(b, hz % 1000000u, 6);
++}
++
++static uint32_t channel_hz(void)
++{
++	return set.custom_on && set.custom_hz ? set.custom_hz :
++		set.flags & S_UK ? CHANNEL_UK_HZ : CHANNEL_HZ;
++}
++
++static void barrier(void) { __sync_synchronize(); }
++
++// --- The provider's task ---
++
++static void on_samples(const int16_t *s, uint16_t n, bool gap, void *ctx)
++{
++	uint32_t t = hal_micros();
++
++	(void)gap;
++	(void)ctx;
++	lora_rx_feed(&work->rx, s, n);
++	feed_us += hal_micros() - t;
++	if (t - since_us > 2000000u) {
++		busy_us = feed_us + work_us;
++		span_us = t - since_us;
++		feed_us = work_us = 0;
++		since_us = t;
++	}
++}
++
++// --- The worker: under everything but the screen ---
++
++static void on_packet(const lora_rx_packet_t *p, void *ctx)
++{
++	unsigned n = 0, i, old = 0, colon = 0, to = 0;
++	ax25_addr_t dst;
++	aprs_parsed_t a;
++
++	(void)ctx;
++	// LoRa APRS puts "<", 0xFF and 0x01 before the text
++	if (!p->crc_ok || p->len < 8u || p->p[0] != '<' || p->p[1] != 0xFFu || p->p[2] != 0x01u)
++		return;
++	memset(&work->hearing, 0, sizeof work->hearing);
++	for (i = 3; i < p->len && n < TEXT - 1u; i++) {
++		uint8_t c = p->p[i];
++
++		work->hearing.text[n++] = c < 32u || c > 126u ? ' ' : (char)c;
++	}
++	while (work->hearing.call < n && work->hearing.text[work->hearing.call] != '>')
++		work->hearing.call++;
++	if (work->hearing.call == n || work->hearing.call < 3u || work->hearing.call > 9u)
++		return;
++	for (i = work->hearing.call + 1u; i < n && colon == 0; i++) {
++		if (to == 0 && (work->hearing.text[i] == ',' || work->hearing.text[i] == ':'))
++			to = i;
++		if (work->hearing.text[i] == ':')
++			colon = i;
++	}
++	if (colon != 0 && ax25_addr_parse(work->hearing.text + work->hearing.call + 1u, to - work->hearing.call - 1u, &dst) &&
++	    aprs_parse(&dst, p->p + 3u + colon + 1u, p->len - 3u - colon - 1u, &a) && a.has_pos) {
++		work->hearing.place = true;
++		work->hearing.lat = a.pos.lat;
++		work->hearing.lon = a.pos.lon;
++	}
++	work->hearing.off_hz = p->off_hz;
++	work->hearing.ms = hal_millis();
++	aprs_lora_rx((const char *)p->p + 3, p->len - 3u, work->hearing.ms);
++	for (i = 0; i < nkept && (work->kept[i].call != work->hearing.call || memcmp(work->kept[i].text, work->hearing.text, work->hearing.call) != 0); i++)
++		if (work->hearing.ms - work->kept[i].ms > work->hearing.ms - work->kept[old].ms)
++			old = i;
++	seq++;
++	barrier();
++	if (i == nkept) {
++		if (nkept < KEEP)
++			nkept = (uint8_t)(nkept + 1u);
++		else
++			i = old;
++		work->kept[i].heard = 0;
++		work->kept[i].place = false;
++	}
++	work->hearing.heard = (uint16_t)(work->kept[i].heard + 1u);
++	if (!work->hearing.place && work->kept[i].place) {	// a status after a position: it is still there
++		work->hearing.place = true;
++		work->hearing.lat = work->kept[i].lat;
++		work->hearing.lon = work->kept[i].lon;
++	}
++	work->kept[i] = work->hearing;
++	total++;
++	barrier();
++	seq++;
++}
++
++static void run(void *arg)
++{
++	(void)arg;
++	while (!stop) {
++		uint32_t t = hal_micros();
++
++		if (lora_rx_work(&work->rx))
++			work_us += hal_micros() - t;
++		vTaskDelay(pdMS_TO_TICKS(5));
++	}
++}
++
++static void task(void *arg)
++{
++	board.vocoder->call_on_stack(run, arg, work->stack + STACK / 8u);
++	stopped = true;
++	for (;;)			// deleted by the radio task, after returning the stack
++		vTaskDelay(pdMS_TO_TICKS(1000));
++}
++
++// --- The radio task ---
++
++void lora_release(void)
++{
++	tuned_hz = 0;
++	if (!running)
++		return;
++	board.baseband->rx_stop();
++	(void)board.baseband->rx_wide_tap(HAL_WIDE_FM);
++	stop = true;
++	while (worker != NULL && !stopped)
++		vTaskDelay(pdMS_TO_TICKS(2));
++	if (worker != NULL)
++		vTaskDelete(worker);
++	worker = NULL;
++	running = false;
++}
++
++static const char *path(void) { return set.flags & S_DIRECT ? "" : "WIDE1-1"; }
++
++// pkt holds len characters after room for the three in front
++static void ask(uint8_t *pkt, size_t len)
++{
++	pkt[0] = '<';
++	pkt[1] = 0xFF;
++	pkt[2] = 0x01;
++	work->packet.len = (uint8_t)(3u + len);
++	work->packet.hz = channel_hz();
++	work->packet.power = set.power;
++}
++
++static uint8_t beacon(uint8_t *pkt, size_t max, const position_fix_t *f)
++{
++	static char say[sizeof set.comment];
++	aprs_cfg_t c;
++	aprs_report_t r = { .compressed = (set.flags & S_UNCOMPRESSED) == 0, .messaging = true, .comment = say };
++	sbuf_t b;
++
++	aprs_get_view(&work->beacon_view);
++	aprs_get_cfg(&c);
++	if (work->beacon_view.call[0] == '\0')
++		return B_NO_CALL;
++	if (f == NULL)
++		return B_NO_POSITION;
++	memset(say, 0, sizeof say);
++	if (count++ % eachs[set.each] == 0)
++		for (unsigned i = 0; i < sizeof say - 1u && set.comment[i]; i++) {
++			say[i] = font_fold(set.comment[i]);
++			if (say[i] < 32 || say[i] > 126)
++				say[i] = '?';
++		}
++	r.ambiguity = work->beacon_view.ambiguity;
++	if (c.advertise_voice)
++		r.voice = work->beacon_view.voice;
++	r.pos = (aprs_pos_t){ .lat = f->lat, .lon = f->lon, .alt_m = APRS_ALT_NONE, .course = APRS_COURSE_NONE,
++			      .speed_kn = APRS_SPEED_NONE, .sym_table = c.sym_table, .sym_code = c.sym_code };
++	if (f->speed_kmh != 0xFFFFu && f->course != 0xFFFFu) {
++		r.pos.course = f->course != 0 ? f->course : 360u;
++		r.pos.speed_kn = (uint16_t)(f->speed_kmh * 54u / 100u);
++	}
++	if (!(set.flags & S_NO_ALTITUDE) && f->alt_m != POSITION_ALT_NONE)
++		r.pos.alt_m = f->alt_m;
++	work->info[aprs_build_position(&r, work->info, sizeof work->info - 1u)] = '\0';
++	if (work->info[0] == '\0')
++		return B_FAILED;
++	sb_init(&b, (char *)pkt + 3, max - 3u);
++	sb_str(&b, work->beacon_view.call);
++	sb_str(&b, ">" APRS_TOCALL);
++	sb_str(&b, set.flags & S_DIRECT ? ":" : ",WIDE1-1:");
++	sb_str(&b, work->info);
++	ask(pkt, strlen((char *)pkt + 3));
++	return B_ASKED;
++}
++
++static void send_service(uint32_t now)
++{
++	uint8_t *pkt = work->packet.p;
++	static aprs_beacon_cfg_t fixed;
++	aprs_beacon_pos_t at_pos = { .valid = false };
++	const aprs_beacon_cfg_t *cfg = &fixed;
++	position_fix_t f;
++	uint8_t why;
++	size_t n;
++	bool have;
++
++	if (!wanted || !ready || work->rx.state != 0)		// a packet is coming in: not over it
++		return;
++	n = aprs_lora_take(path(), (char *)pkt + 3, sizeof work->packet.p - 3u, now);
++	if (n != 0) {
++		asked_beacon = false;
++		ask(pkt, n);
++		return;
++	}
++	if (!send_now && now - looked_ms < 1000u)
++		return;
++	looked_ms = now;
++	have = position_fix(&f, now) != POSITION_SRC_NONE;
++	if (have)
++		at_pos = (aprs_beacon_pos_t){ true, f.lat, f.lon, f.speed_kmh, f.course };
++	if (set.when >= FIXED) {
++		cfg = &moving[set.when - FIXED];
++	} else {
++		fixed.auto_on = minutes[set.when] != 0;
++		fixed.interval_s = (uint16_t)(minutes[set.when] * 60u);
++	}
++	why = send_now ? APRS_WHY_MANUAL : aprs_beacon_due(&plan, cfg, &at_pos, now);
++	if (why == APRS_WHY_NONE)
++		return;
++	send_now = false;
++	asked_beacon = true;
++	beacon_ms = now;
++	aprs_beacon_sent(&plan, why, &at_pos, now);
++	came = beacon(pkt, sizeof work->packet.p, have ? &f : NULL);
++}
++
++uint32_t lora_want_hz(void) { return channel_hz() - UNDER_HZ; }
++bool lora_matches(uint32_t hz) { return tuned_hz && hz == tuned_hz + UNDER_HZ; }
++uint32_t lora_tuned_hz(void) { return tuned_hz; }
++
++bool lora_listen(uint32_t hz)
++{
++	const hal_baseband_t *bb = board.baseband;
++	if (!work || !bb || !bb->rx_wide_tap || !bb->rx_wide_start || !bb->rx_stop ||
++	    bb->rx_wide_rate_hz != LORA_RX_HZ || !bb->rx_wide_tap(HAL_WIDE_IF))
++		return false;
++	lora_rx_open(&work->rx, hz / 1000000u, UNDER_HZ, on_packet, NULL);
++	stop = stopped = false;
++	if (xTaskCreate(task, "lora", 128, NULL, tskIDLE_PRIORITY + 1, &worker) != pdPASS) {
++		worker = NULL;
++		(void)bb->rx_wide_tap(HAL_WIDE_FM);
++		return false;
++	}
++	running = true;
++	if (!bb->rx_wide_start(on_samples, NULL)) {
++		lora_release();
++		return false;
++	}
++	tuned_hz = hz;
++	return true;
++}
++
++const lora_packet_t *lora_packet(uint32_t now)
++{
++	work->packet.len = 0;
++	send_service(now);
++	return work->packet.len ? &work->packet : NULL;
++}
++
++void lora_sent(bool ok)
++{
++	if (asked_beacon) {
++		came = ok ? B_SENT : B_FAILED;
++		sent += ok;
++	}
++}
++
++// --- The screen ---
++
++// The back-th newest station into one
++static bool pick(unsigned back)
++{
++	uint32_t q, now = hal_millis();
++	uint8_t n;
++
++	do {
++		q = seq;
++		barrier();
++		n = nkept;
++		for (unsigned i = 0; i < n && back < n; i++) {
++			unsigned newer = 0;
++
++			for (unsigned k = 0; k < n; k++)
++				newer += now - work->kept[k].ms < now - work->kept[i].ms || (work->kept[k].ms == work->kept[i].ms && k < i);
++			if (newer == back)
++				one = work->kept[i];
++		}
++		barrier();
++	} while ((q & 1u) || q != seq);
++	return back < n;
++}
++
++static void put_far(sbuf_t *b, uint32_t now)
++{
++	position_fix_t f;
++
++	if (one.place && position_fix(&f, now) != POSITION_SRC_NONE)
++		sb_range(b, aprs_distance_m(f.lat, f.lon, one.lat, one.lon), aprs_bearing_deg(f.lat, f.lon, one.lat, one.lon));
++}
++
++static void put_age(sbuf_t *b, uint32_t sec)
++{
++	sb_u32(b, sec < 100u ? sec : sec / 60u, 1);
++	sb_chr(b, sec < 100u ? 's' : 'm');
++}
++
++static const struct { char table, code; tr_id_t name; } symbols[] = {
++	{ '/', '[', TRN(LORA_VALUE_ON_FOOT, "On foot") }, { '/', 'b', TRN(LORA_VALUE_BICYCLE, "Bicycle") },
++	{ '/', '>', TRN(LORA_VALUE_CAR, "Car") }, { '/', '<', TRN(LORA_VALUE_MOTORBIKE, "Motorbike") },
++	{ '/', 'k', TRN(LORA_VALUE_TRUCK, "Truck") }, { '/', 's', TRN(LORA_VALUE_BOAT, "Boat") },
++	{ '/', '-', TRN(LORA_VALUE_HOUSE, "House") }, { '/', ';', TRN(LORA_VALUE_CAMP, "Camp") },
++};
++#define SYMBOLS	(sizeof symbols / sizeof symbols[0])
++
++static unsigned symbol_at(const aprs_cfg_t *c)
++{
++	unsigned i = 0;
++
++	while (i < SYMBOLS && (symbols[i].table != c->sym_table || symbols[i].code != c->sym_code))
++		i++;
++	return i;
++}
++
++static const char *on_off(bool on) { return on ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"); }
++
++static void put_frequency_edit(sbuf_t *b)
++{
++	if (frequency_digits < 3) {
++		if (frequency_digits != 0)
++			sb_u32(b, frequency_value, frequency_digits);
++	} else {
++		uint32_t scale = 1;
++		for (unsigned i = 3; i < frequency_digits; i++)
++			scale *= 10u;
++		sb_u32(b, frequency_value / scale, 3);
++		sb_chr(b, '.');
++		if (frequency_digits > 3)
++			sb_u32(b, frequency_value % scale, frequency_digits - 3);
++	}
++	sb_chr(b, '_');
++}
++
++static void put_row(sbuf_t *b, uint8_t i, const aprs_cfg_t *c, const aprs_view_t *v)
++{
++	unsigned k;
++
++	switch (i) {
++	case R_MESSAGES:
++		sb_u32(b, v->unread, 1);
++		sb_chr(b, '/');
++		sb_u32(b, v->messages, 1);
++		break;
++	case R_WHEN:
++		if (set.when >= FIXED) {
++			sb_str(b, tr(symbols[set.when - FIXED].name));
++		} else if (minutes[set.when] == 0) {
++			sb_str(b, on_off(false));
++		} else {
++			sb_u32(b, minutes[set.when], 1);
++			sb_str(b, " min");
++		}
++		break;
++	case R_COMMENT: sb_str(b, set.comment); break;
++	case R_EACH: sb_u32(b, eachs[set.each], 1); break;
++	case R_ALTITUDE: sb_str(b, on_off(!(set.flags & S_NO_ALTITUDE))); break;
++	case R_SYMBOL:
++		k = symbol_at(c);
++		if (k < SYMBOLS) {
++			sb_str(b, tr(symbols[k].name));
++		} else {
++			sb_chr(b, c->sym_table);
++			sb_chr(b, c->sym_code);
++		}
++		break;
++	case R_SSID: sb_u32(b, c->ssid, 1); break;
++	case R_PATH: sb_str(b, set.flags & S_DIRECT ? on_off(false) : path()); break;
++	case R_POWER: sb_str(b, ui_power_name(set.power, channel_hz())); break;
++	case R_CHANNEL: put_mhz(b, channel_hz()); break;
++	case R_POSITION_FORMAT:
++		sb_str(b, set.flags & S_UNCOMPRESSED ? TR(APRS_FORMAT_UNCOMPRESSED, "Uncompressed") :
++			TR(APRS_FORMAT_BASE91, "Base-91"));
++		break;
++	case R_CUSTOM:
++		if (editing_frequency)
++			put_frequency_edit(b);
++		else if (set.custom_hz != 0)
++			put_mhz(b, set.custom_hz);
++		else
++			sb_chr(b, '-');
++		break;
++	default: break;
++	}
++}
++
++static void draw_page(const font_t *f, int y, int end)
++{
++	static const tr_id_t names[ROWS] = { TRN(APRS_ROW_SEND_NOW, "Send position now"), TRN(TITLE_MESSAGES, "Messages"),
++		TRN(APRS_LABEL_INTERVAL, "Interval"), TRN(LORA_LABEL_COMMENT, "Comment"),
++		TRN(LORA_LABEL_COMMENT_EACH, "Comment every"), TRN(LORA_LABEL_ALTITUDE, "Altitude"),
++		TRN(LORA_LABEL_SYMBOL, "Symbol"), TRX(APRS_LABEL_SSID, "SSID"), TRN(APRS_LABEL_PATH, "Path"),
++		TRN(LABEL_POWER, "Power"), TRN(APRS_LABEL_FREQUENCY, "Frequency"), TRN(LORA_CUSTOM_MHZ, "Custom MHz"),
++		TRN(APRS_BEACON_FORMAT, TEXT_ALT_OPEN "Beacon format" TEXT_ALT_NEXT "Format" TEXT_ALT_CLOSE) };
++	static aprs_cfg_t c;
++	char buf[48], fit[48];
++	sbuf_t b;
++	int foot = end - f->h - 1, step = f->h + 2, w;
++	uint8_t fits = (uint8_t)((foot - y) / step), first;
++
++	aprs_get_view(&work->ui_view);
++	aprs_get_cfg(&c);
++	if (fits == 0)
++		fits = 1;
++	first = (uint8_t)(row / fits * fits);
++	for (uint8_t i = first; i < ROWS && i < first + fits; i++, y += step) {
++		uint16_t col = i == row ? ui_col.rx : ui_col.fg;
++
++		sb_init(&b, buf, sizeof buf);
++		put_row(&b, i, &c, &work->ui_view);
++		w = gfx_text_width(f, tr(names[i]));
++		gfx_text(f, 0, y, tr(names[i]), col);
++		gfx_text_fit(f, buf, gfx_width() - w - f->w, fit, sizeof fit);
++		gfx_text(f, gfx_width() - gfx_text_width(f, fit), y, fit, col);
++	}
++	gfx_text(f, 0, foot, work->ui_view.call[0] ? work->ui_view.call : TR(APRS_BODY_NO_CALLSIGN, "No callsign"), work->ui_view.call[0] ? ui_col.dim : ui_col.warn);
++	sb_init(&b, buf, sizeof buf);
++	if (!work->ui_view.pos_valid || came == B_NO_POSITION) {
++		sb_str(&b, TR(APRS_BODY_NO_POSITION, "No position"));
++	} else if (came == B_ASKED || send_now) {
++		sb_str(&b, TR(SHARE_TOAST_SENDING, "Sending"));
++	} else if (came == B_FAILED) {
++		sb_str(&b, TR(APRS_TOAST_CANT_SEND_NOW, "Can't send now"));
++	} else if (came == B_SENT) {
++		sb_str(&b, "TX ");
++		sb_u32(&b, sent, 1);
++		sb_str(&b, "  ");
++		put_age(&b, (hal_millis() - beacon_ms) / 1000u);
++	}
++	w = work->ui_view.call[0] ? gfx_text_width(f, work->ui_view.call) + f->w : gfx_width();
++	if (w < gfx_width()) {
++		gfx_text_fit(f, buf, gfx_width() - w, fit, sizeof fit);
++		gfx_text(f, gfx_width() - gfx_text_width(f, fit), foot, fit,
++			 !work->ui_view.pos_valid || came == B_FAILED || came == B_NO_POSITION ? ui_col.warn : ui_col.rx);
++	}
++}
++
++// --- What is kept of it: the UI task ---
++
++static void load(void)
++{
++	settings_kept_t k = {0};
++	uint32_t now = hal_millis();
++
++	aprs_beacon_init(&plan, &moving[0], now);	// opened: the first goes an interval later
++	int bytes = codeplug_kv_get(CODEPLUG_KEY_LORA, &k, sizeof k);
++	if ((bytes == (int)sizeof k || bytes == 4 + CODEPLUG_NAME_LEN + 1) && k.when < WHENS && k.each < sizeof eachs) {
++		if (bytes != (int)sizeof k || k.custom_hz < 400002000u || k.custom_hz > 480000000u)
++			k.custom_on = 0, k.custom_hz = 0;
++		k.comment[sizeof k.comment - 1u] = '\0';
++		if (k.power >= board.power_count)
++			k.power = 0;
++		set = k;
++	}
++	settings_read(&work->radio_settings);
++	set.flags &= (uint8_t)~S_UNCOMPRESSED;
++	if (work->radio_settings.lora_uncompressed & 1u)
++		set.flags |= S_UNCOMPRESSED;
++	uint32_t channel = work->radio_settings.lora_channel;
++	if ((channel & LORA_SAVED_VALID) && (!(channel & LORA_SAVED_CUSTOM) ||
++	    ((channel & LORA_SAVED_HZ) >= 400002000u && (channel & LORA_SAVED_HZ) <= 480000000u))) {
++		set.flags &= (uint8_t)~S_UK;
++		if (channel & LORA_SAVED_UK)
++			set.flags |= S_UK;
++		set.custom_hz = channel & LORA_SAVED_HZ;
++		set.custom_on = (channel & LORA_SAVED_CUSTOM) != 0;
++	}
++	saved = set;
++	aprs_lora_link(true);
++	barrier();
++	ready = true;
++}
++
++static void store(void);
++static bool store_ok;
++
++static void store_channel_job(void *ctx)
++{
++	(void)ctx;
++	settings_t *s = settings_begin();
++	s->lora_uncompressed = (s->lora_uncompressed & ~1u) | ((set.flags & S_UNCOMPRESSED) != 0);
++	s->lora_channel = set.custom_hz | LORA_SAVED_VALID |
++		((set.flags & S_UK) ? LORA_SAVED_UK : 0u) | (set.custom_on ? LORA_SAVED_CUSTOM : 0u);
++	settings_end(hal_millis());
++	store_ok = settings_flush();
++}
++
++static bool run_store_job(storage_job_fn job)
++{
++	for (unsigned i = 0; i < 300u && storage_job_busy(); i++)
++		vTaskDelay(pdMS_TO_TICKS(10));
++	store_ok = false;
++	if (storage_job_post(job, NULL))
++		while (storage_job_busy())
++			vTaskDelay(pdMS_TO_TICKS(10));
++	if (!store_ok)
++		ui_toast(TR(LORA_NOT_SAVED, "Not saved"));
++	return store_ok;
++}
++
++static void store_channel(void)
++{
++	if (run_store_job(store_channel_job)) {
++		saved.custom_hz = set.custom_hz;
++		saved.custom_on = set.custom_on;
++		saved.flags = (uint8_t)((saved.flags & (uint8_t)~(S_UK | S_UNCOMPRESSED)) | (set.flags & (S_UK | S_UNCOMPRESSED)));
++	}
++}
++
++static void save_frequency(void)
++{
++	if (frequency_digits < 3)
++		return;
++	uint32_t hz = frequency_value;
++	for (unsigned i = frequency_digits; i < 9; i++)
++		hz *= 10u;
++	if (hz < 400002000u || hz > 480000000u || !board_in_band(hz, false)) {
++		ui_toast(TR(LORA_BAD_FREQUENCY, "Frequency out of range"));
++		return;
++	}
++	set.custom_hz = hz;
++	set.custom_on = 1;
++	editing_frequency = false;
++	store_channel();
++}
++
++static void store_job(void *ctx)
++{
++	(void)ctx;
++	store_ok = codeplug_kv_set(CODEPLUG_KEY_LORA, &set, sizeof set);
++}
++
++static void store(void)
++{
++	if (memcmp(&saved, &set, sizeof set) == 0)
++		return;
++	if (run_store_job(store_job))
++		saved = set;
++}
++
++static void change(void)
++{
++	aprs_cfg_t c;
++	unsigned k;
++
++	switch (row) {
++	case R_SEND: send_now = true; return;
++	case R_MESSAGES: ui_push(SCR_MESSAGES, 0); return;
++	case R_WHEN: set.when = (uint8_t)((set.when + 1u) % WHENS); return;
++	case R_COMMENT: ui_menu_text_open(set.comment, sizeof set.comment - 1u, NULL); return;
++	case R_EACH: set.each = (uint8_t)((set.each + 1u) % sizeof eachs); return;
++	case R_ALTITUDE: set.flags ^= S_NO_ALTITUDE; return;
++	case R_PATH: set.flags ^= S_DIRECT; return;
++	case R_POWER: set.power = (uint8_t)((set.power + 1u) % board.power_count); return;
++	case R_CHANNEL:
++		if (set.custom_on) { set.custom_on = 0; set.flags &= (uint8_t)~S_UK; }
++		else if (!(set.flags & S_UK)) set.flags |= S_UK;
++		else if (set.custom_hz) set.custom_on = 1;
++		else set.flags &= (uint8_t)~S_UK;
++		store_channel();
++		return;
++	case R_POSITION_FORMAT:
++		set.flags ^= S_UNCOMPRESSED;
++		store_channel();
++		return;
++	case R_CUSTOM:
++		editing_frequency = true;
++		frequency_digits = 0;
++		frequency_value = 0;
++		return;
++	default: break;
++	}
++	aprs_get_cfg(&c);			// these two are the APRS settings' own
++	if (row == R_SSID) {
++		c.ssid = (uint8_t)((c.ssid + 1u) % 16u);
++	} else {
++		k = symbol_at(&c);
++		k = k < SYMBOLS ? (k + 1u) % SYMBOLS : 0u;
++		c.sym_table = symbols[k].table;
++		c.sym_code = symbols[k].code;
++	}
++	ui_svc_aprs_set_cfg(&c);
++}
++
++static bool key_page(const input_event_t *ev, int dir)
++{
++	if (editing_frequency) {
++		if (ev->gesture != GESTURE_PRESS)
++			return true;
++		if (ev->action >= ACT_DIGIT_0 && ev->action <= ACT_DIGIT_9 && frequency_digits < 9) {
++			frequency_value = frequency_value * 10u + (uint32_t)(ev->action - ACT_DIGIT_0);
++			frequency_digits++;
++		} else if (ev->action == ACT_QUICK && frequency_digits != 0) {
++			frequency_value /= 10u;
++			frequency_digits--;
++		} else if (ev->action == ACT_BACK || ev->action == ACT_CONTEXT) {
++			editing_frequency = false;
++		} else if (ev->action == ACT_SELECT) {
++			save_frequency();
++		}
++		return true;
++	}
++	if (dir != 0) {
++		row = (uint8_t)((row + (dir > 0 ? 1u : ROWS - 1u)) % ROWS);
++		return true;
++	}
++	if (ev->gesture != GESTURE_PRESS)
++		return false;
++	if (ev->action == ACT_BACK || ev->action == ACT_CONTEXT) {
++		page = false;
++		store();
++		return true;
++	}
++	if (ev->action != ACT_SELECT)
++		return false;
++	change();
++	return true;
++}
++
++// Our message, after the counts: its tries, or that it was acknowledged
++static void put_message(sbuf_t *b)
++{
++
++	aprs_get_view(&work->ui_view);
++	if (work->ui_view.msg_tries == 0 && !work->ui_view.msg_pending)
++		return;
++	sb_str(b, "  " GLYPH_ARROW);
++	if (work->ui_view.msg_acked) {
++		sb_str(b, "OK");
++	} else {
++		sb_u32(b, work->ui_view.msg_tries, 1);
++		sb_chr(b, '/');
++		sb_u32(b, APRS_MSG_TRIES, 1);
++	}
++}
++
++static void draw(void)
++{
++	const font_t *f = ui_layout.small;
++	int end = ui_layout.hint_y, y;
++	uint32_t now = hal_millis();
++	char buf[48], fit[48];
++	sbuf_t b;
++
++	gfx_clear(ui_col.bg);
++	y = ui_draw_top(ui_view(), &ui_st, "LoRa APRS", "") + 1;
++	if (!ready) {
++		gfx_text(f, 0, y, TR(LORA_BUSY, "Receiver busy"), ui_col.dim);
++		ui_draw_bottom(&ui_st, TR_NONE);
++		return;
++	}
++	sb_init(&b, buf, sizeof buf);
++	put_mhz(&b, channel_hz());
++	sb_chr(&b, ' ');
++	if (tuned_hz == 0) {
++		sb_str(&b, TR(LORA_PAUSED, "Paused"));
++	} else {
++		sb_u32(&b, total, 1);
++		sb_chr(&b, '/');
++		sb_u32(&b, work->rx.heads, 1);
++		sb_chr(&b, ' ');
++		sb_u32(&b, span_us >= 100u ? busy_us / (span_us / 100u) : 0, 1);
++		sb_chr(&b, '%');
++		put_message(&b);
++	}
++	gfx_text(f, 0, y, buf, ui_col.dim);
++	y += f->h + 2;
++	if (page) {
++		draw_page(f, y, end);
++		ui_draw_bottom(&ui_st, editing_frequency ? TR(LORA_HINT_FREQ_EDIT, "OK save  * delete") :
++			TR(LORA_HINT_BEACON, "OK change"));
++		ui_draw_banner(&ui_st);
++		return;
++	}
++	if (nkept == 0) {
++		ui_draw_wrapped(f, TR(LORA_EMPTY, "Nothing yet"), y, end, ui_col.fg);
++	} else if (detail && pick(at)) {
++		sb_init(&b, buf, sizeof buf);
++		put_age(&b, (now - one.ms) / 1000u);
++		sb_str(&b, " x");
++		sb_u32(&b, one.heard, 1);
++		sb_chr(&b, ' ');
++		sb_i32(&b, one.off_hz);
++		sb_str(&b, " Hz");
++		gfx_text(f, 0, y, buf, ui_col.dim);
++		y += f->h;
++		sb_init(&b, buf, sizeof buf);
++		put_far(&b, now);
++		gfx_text(f, 0, y, buf, ui_col.rx);
++		y += f->h + 2;
++		ui_draw_wrapped(f, one.text, y, end, ui_col.fg);
++	} else {
++		unsigned rows = (unsigned)((end - y) / (2 * f->h + 2));
++
++		if (rows == 0)
++			rows = 1;
++		for (unsigned k = at / rows * rows, e = k + rows; k < e && pick(k); k++, y += 2 * f->h + 2) {
++			const char *say = one.text + one.call;
++			int w;
++
++			sb_init(&b, buf, sizeof buf);
++			put_age(&b, (now - one.ms) / 1000u);
++			w = gfx_text_width(f, buf);
++			gfx_text(f, gfx_width() - w, y, buf, ui_col.dim);
++			memcpy(buf, one.text, one.call);
++			buf[one.call] = '\0';
++			gfx_text(f, 0, y, buf, k == at ? ui_col.rx : ui_col.fg);
++			sb_init(&b, buf, sizeof buf);
++			put_far(&b, now);
++			if (buf[0] == '\0') {		// no distance: what it says
++				while (*say && *say != ':')
++					say++;
++				sb_str(&b, *say ? say + 1 : "");
++			}
++			gfx_text_fit(f, buf, gfx_width() - f->w, fit, sizeof fit);
++			gfx_text(f, f->w, y + f->h, fit, ui_col.dim);
++		}
++	}
++	ui_draw_bottom(&ui_st, detail ? TR(LORA_HINT_STATION, "OK list  # message") : TR(LORA_HINT, "OK details  # menu"));
++	ui_draw_banner(&ui_st);
++}
++
++static bool key(const input_event_t *ev)
++{
++	if (!ready)
++		return false;
++	uint8_t n = nkept;
++	int dir = ev->action == ACT_ENC_STEP ? ev->value : ev->gesture != GESTURE_PRESS ? 0 :
++		  ev->action == ACT_NAV_DOWN ? 1 : ev->action == ACT_NAV_UP ? -1 : 0;
++
++	if (page)
++		return key_page(ev, dir);
++	if (ev->gesture == GESTURE_PRESS && ev->action == ACT_CONTEXT) {
++		if (detail && pick(at)) {
++			char call[10];
++
++			memcpy(call, one.text, one.call);
++			call[one.call] = '\0';
++			ui_aprs_compose(call);
++		} else {
++			page = true;
++		}
++		return true;
++	}
++	if (dir != 0) {
++		if (n)
++			at = (uint8_t)(dir > 0 ? (at + 1u) % n : (at + n - 1u) % n);
++		return true;
++	}
++	if (ev->gesture == GESTURE_PRESS && (ev->action == ACT_SELECT || (detail && ev->action == ACT_BACK))) {
++		detail = !detail && n != 0;
++		return true;
++	}
++	return false;
++}
++
++bool lora_requested(void) { return wanted; }
++bool lora_active(void) { return work != NULL; }
++
++bool lora_begin(void)
++{
++	size_t size = 0;
++	if (work || !board.vocoder || !board.vocoder->lend_window || !board.vocoder->reclaim_window ||
++	    !board.vocoder->call_on_stack)
++		return false;
++	lora_work_t *w = board.vocoder->lend_window(&size);
++	if (!w || size < sizeof *w) {
++		if (w)
++			board.vocoder->reclaim_window();
++		return false;
++	}
++	memset(w, 0, sizeof *w);
++	work = w;
++	page = detail = editing_frequency = send_now = false;
++	at = row = nkept = 0;
++	came = B_NONE;
++	count = seq = total = sent = beacon_ms = looked_ms = 0;
++	feed_us = work_us = span_us = busy_us = 0;
++	since_us = hal_micros();
++	set = (settings_kept_t){ .comment = "M17Forge" };
++	load();
++	return true;
++}
++
++void lora_end(void)
++{
++	if (!work)
++		return;
++	ready = false;
++	barrier();
++	lora_release();
++	aprs_lora_link(false);
++	work = NULL;
++	board.vocoder->reclaim_window();
++}
++
++static void enter(void) { wanted = true; }
++static void leave(void) { wanted = false; }
++
++const ui_scr_def_t ui_lora_screen = {
++	.name = "lora", .flags = SF_FIELD, .draw = draw, .key = key, .enter = enter, .leave = leave,
++};
++#endif
+diff --git a/core/lora/lora_tool.h b/core/lora/lora_tool.h
+new file mode 100644
+--- /dev/null
++++ b/core/lora/lora_tool.h
+@@ -0,0 +1,28 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 M17Forge contributors
++// Copyright (c) 2026 lyra XE1POC (changes)
++// The radio task owns the modem and the lent window. The screen only asks it to open or close.
++#ifndef LORA_TOOL_H
++#define LORA_TOOL_H
++#include <stdint.h>
++#include <stdbool.h>
++#include "lora/lora_tx.h"
++
++typedef struct {
++	uint32_t hz;
++	uint8_t power, len;
++	uint8_t p[LORA_LEN_MAX];
++} lora_packet_t;
++
++bool lora_requested(void);
++bool lora_active(void);
++bool lora_begin(void);
++void lora_end(void);
++void lora_release(void);
++uint32_t lora_want_hz(void);
++uint32_t lora_tuned_hz(void);
++bool lora_matches(uint32_t hz);
++bool lora_listen(uint32_t hz);
++const lora_packet_t *lora_packet(uint32_t now_ms);
++void lora_sent(bool ok);
++#endif
+diff --git a/core/lora/lora_tx.c b/core/lora/lora_tx.c
+new file mode 100644
+--- /dev/null
++++ b/core/lora/lora_tx.c
+@@ -0,0 +1,145 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2022 Tapparel Joachim @EPFL,TCL (github.com/tapparelj/gr-lora_sdr)
++// Copyright (c) 2026 M17Forge contributors
++// A LoRa packet as a list of chirps (lora_tx.h)
++#include <stdbool.h>
++#include "lora_tx.h"
++
++#define ROWS		(LORA_SF - 2u)		// bits a symbol carries, the two lowest left out
++#define CR		1u			// 4/5
++#define SYNC		0x12u
++
++static uint16_t crc16(const uint8_t *p, uint8_t n)
++{
++	uint16_t c = 0;
++
++	for (uint8_t i = 0; i + 2u < n; i++) {
++		c ^= (uint16_t)(p[i] << 8);
++		for (uint8_t b = 0; b < 8; b++)
++			c = (uint16_t)(c << 1 ^ (c & 0x8000u ? 0x1021u : 0u));
++	}
++	return (uint16_t)(c ^ p[n - 1u] ^ p[n - 2u] << 8);
++}
++
++static uint8_t bit(uint8_t v, uint8_t i) { return v >> i & 1u; }
++
++// Nibble i of the frame: the header's 5, the payload whitened, low nibble first, the CRC
++typedef struct {
++	const uint8_t *p;
++	uint8_t len, white;
++	uint16_t crc;
++} frame_t;
++
++static uint8_t nibble(frame_t *f, uint16_t i)
++{
++	uint8_t a = f->len >> 4, b = f->len & 15u, c = CR << 1 | 1u;
++
++	switch (i) {
++	case 0: return a;
++	case 1: return b;
++	case 2: return c;
++	case 3: return bit(a, 3) ^ bit(a, 2) ^ bit(a, 1) ^ bit(a, 0);
++	case 4:
++		return (uint8_t)((bit(a, 3) ^ bit(b, 3) ^ bit(b, 2) ^ bit(b, 1) ^ bit(c, 0)) << 3 |
++				 (bit(a, 2) ^ bit(b, 3) ^ bit(b, 0) ^ bit(c, 3) ^ bit(c, 1)) << 2 |
++				 (bit(a, 1) ^ bit(b, 2) ^ bit(b, 0) ^ bit(c, 2) ^ bit(c, 1) ^ bit(c, 0)) << 1 |
++				 (bit(a, 0) ^ bit(b, 1) ^ bit(c, 3) ^ bit(c, 2) ^ bit(c, 1) ^ bit(c, 0)));
++	default: break;
++	}
++	i = (uint16_t)(i - 5u);
++	if (i < 2u * f->len) {
++		uint8_t v = f->p[i / 2u] ^ f->white;
++		if (i & 1u) {
++			uint8_t w = f->white;
++			f->white = (uint8_t)(w << 1 | (bit(w, 7) ^ bit(w, 5) ^ bit(w, 4) ^ bit(w, 3)));
++			return v >> 4;
++		}
++		return v & 15u;
++	}
++	i = (uint16_t)(i - 2u * f->len);
++	return i < 4u ? f->crc >> 4u * i & 15u : 0u;
++}
++
++// The codeword, its first bit sent highest: 4/8 in the header's block, 4/5 after it
++static uint8_t code(uint8_t n, bool head)
++{
++	uint8_t d = (uint8_t)(bit(n, 0) << 3 | bit(n, 1) << 2 | bit(n, 2) << 1 | bit(n, 3));
++
++	if (!head)
++		return (uint8_t)(d << 1 | (bit(n, 0) ^ bit(n, 1) ^ bit(n, 2) ^ bit(n, 3)));
++	return (uint8_t)(d << 4 | (bit(n, 0) ^ bit(n, 1) ^ bit(n, 2)) << 3 | (bit(n, 1) ^ bit(n, 2) ^ bit(n, 3)) << 2 |
++			 (bit(n, 0) ^ bit(n, 1) ^ bit(n, 3)) << 1 | (bit(n, 0) ^ bit(n, 2) ^ bit(n, 3)));
++}
++
++uint16_t lora_symbols(const uint8_t *p, uint8_t len, uint16_t out[LORA_SYMS_MAX])
++{
++	if (len < 2u || len > LORA_LEN_MAX)
++		return 0;
++	frame_t f = { .p = p, .len = len, .white = 0xFF, .crc = crc16(p, len) };
++	uint16_t total = LORA_SYMS(len), n = 0, at = 0;
++
++	while (n < total) {
++		uint8_t cw[ROWS], cols = n == 0 ? 8u : 4u + CR;
++		for (uint8_t i = 0; i < ROWS; i++)
++			cw[i] = code(nibble(&f, at++), n == 0);
++		for (uint8_t i = 0; i < cols; i++) {		// the diagonal interleaver, a parity bit and a zero
++			uint16_t v = 0, g;
++			uint8_t par = 0;
++			for (uint8_t j = 0; j < ROWS; j++) {
++				uint8_t b = bit(cw[(i + 2u * ROWS - j - 1u) % ROWS], (uint8_t)(cols - 1u - i));
++				v = (uint16_t)(v << 1 | b);
++				par ^= b;
++			}
++			g = v = (uint16_t)((v << 1 | par) << 1);
++			for (uint8_t s = 1; s < LORA_SF; s++)
++				g ^= v >> s;
++			out[n++] = (uint16_t)((g + 1u) & (LORA_CHIPS - 1u));
++		}
++	}
++	return n;
++}
++
++#define HEAD_CHIPS	((LORA_PREAMBLE + 4u) * LORA_CHIPS + LORA_CHIPS / 4u)
++
++uint32_t lora_air_us(uint16_t nsyms) { return (HEAD_CHIPS + nsyms * LORA_CHIPS) * 8u; }
++
++int32_t lora_offset_hz(const uint16_t *syms, uint16_t nsyms, uint32_t t_us)
++{
++	const uint32_t down = (LORA_PREAMBLE + 2u) * LORA_SYM_US, data = HEAD_CHIPS * 8u;
++	uint32_t sym = 0, at;
++
++	if (t_us >= data) {
++		uint32_t n = (t_us - data) / LORA_SYM_US;
++		at = (t_us - data) % LORA_SYM_US;
++		sym = n < nsyms ? syms[n] : 0u;
++	} else {
++		at = t_us >= down ? (t_us - down) % LORA_SYM_US : t_us % LORA_SYM_US;
++		if (t_us < down && t_us >= LORA_PREAMBLE * LORA_SYM_US)
++			sym = t_us < (LORA_PREAMBLE + 1u) * LORA_SYM_US ? (SYNC >> 4) << 3 : (SYNC & 15u) << 3;
++	}
++	at = (at + sym * 8u) % LORA_SYM_US;
++	int32_t hz = (int32_t)(at * 15625u / 4096u) - (int32_t)(LORA_BW / 2u);	// 125 kHz in 32768 us
++	return t_us >= down && t_us < data ? -hz : hz;
++}
++
++uint32_t lora_phase(const uint16_t *syms, uint16_t nsyms, uint32_t t16)
++{
++	const uint32_t sym16 = LORA_SYM_US * 16u, down = (LORA_PREAMBLE + 2u) * sym16, data = HEAD_CHIPS * 8u * 16u;
++	uint32_t t = t16 / sym16, at, s = 0;
++
++	if (t16 >= data) {
++		t = (t16 - data) / sym16;
++		at = (t16 - data) % sym16;
++		s = t < nsyms ? syms[t] : 0u;
++	} else {
++		at = t16 >= down ? (t16 - down) % sym16 : t16 % sym16;
++		if (t16 < down && t >= LORA_PREAMBLE)
++			s = t == LORA_PREAMBLE ? (SYNC >> 4) << 3 : (SYNC & 15u) << 3;
++	}
++	// (x^2 / T - x) / 16 cycles, x in us from the chirp's low end; a whole chirp adds none, all of it modulo a cycle
++	uint32_t from = s * 128u, x = at + from;
++	uint32_t ph = (x * x << 5) - (x << 24) - ((from * from << 5) - (from << 24));
++	if (x >= sym16)
++		ph -= (x - sym16) << 25;
++	return t16 >= down && t16 < data ? 0u - ph : ph;
++}
+diff --git a/core/lora/lora_tx.h b/core/lora/lora_tx.h
+new file mode 100644
+--- /dev/null
++++ b/core/lora/lora_tx.h
+@@ -0,0 +1,31 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2022 Tapparel Joachim @EPFL,TCL (github.com/tapparelj/gr-lora_sdr)
++// Copyright (c) 2026 M17Forge contributors
++// A LoRa packet as a list of chirps, for a transmitter that sweeps its own frequency. SF12, 125 kHz, coding rate 4/5,
++// low data rate optimization, explicit header, CRC, sync word 0x12: what LoRa APRS uses. After gr-lora_sdr's
++// transmitter. Pure
++#ifndef LORA_TX_H
++#define LORA_TX_H
++
++#include <stdint.h>
++
++#define LORA_SF		12u
++#define LORA_BW		125000u
++#define LORA_CHIPS	(1u << LORA_SF)		// a symbol's: 8 us each
++#define LORA_SYM_US	32768u
++#define LORA_LEN_MAX	120u
++#define LORA_PREAMBLE	8u
++#define LORA_SYMS(len)	(8u + ((2u * (len) + 9u - 10u + 9u) / 10u) * 5u)	// payload symbols, len 1 and up
++#define LORA_SYMS_MAX	LORA_SYMS(LORA_LEN_MAX)
++
++// The payload's symbols; their count, 0 for a length out of range (2 to LORA_LEN_MAX)
++uint16_t lora_symbols(const uint8_t *p, uint8_t len, uint16_t out[LORA_SYMS_MAX]);
++// The whole packet's time on air: preamble, sync word, 2 1/4 down-chirps, nsyms symbols
++uint32_t lora_air_us(uint16_t nsyms);
++// The carrier's offset from the channel's center, in Hz, t_us into the packet
++int32_t lora_offset_hz(const uint16_t *syms, uint16_t nsyms, uint32_t t_us);
++
++// The phase the packet is to have at t (1/16 us), cycles / 2^32
++uint32_t lora_phase(const uint16_t *syms, uint16_t nsyms, uint32_t t16);
++
++#endif
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -193,6 +193,9 @@
+ // What a scan stop hears of an air mode's call (air_heard)
+ enum { AIR_HEARD_NONE, AIR_HEARD_PENDING, AIR_HEARD_PLAYED, AIR_HEARD_OTHER };
+ #include "radio/radio_tetra.h"
++#if CONFIG_LORA_TX
++#include "lora/lora_tool.h"
++#endif
+ #if CONFIG_AIR_RAW || CONFIG_TETRA
+ #define BENCH_HELD(sm)		((sm)->air_bench)	// the debug link's air interface bench has the modem
+ #else
+@@ -12052,6 +12055,13 @@
+ 			cw_tool_stop(sm, now_ms);
+ #endif
+ 		aprs_rf_abort(sm, now_ms);
++#if CONFIG_APRS_RX
++		aprs_rx_restore(sm, now_ms);
++		aprs_rx_stop();
++#endif
++#if RADIO_MDC_RX
++		mdc_rx_stop(sm);
++#endif
+ 		bench_enter(sm, now_ms);
+ 		if (!sm->air_bench)
+ 			return;
+@@ -12067,8 +12077,28 @@
+ }
+ #endif
+ 
++#if CONFIG_LORA_TX
++static void lora_close(radio_sm_t *sm, uint32_t now_ms)
++{
++	if (lora_active()) {
++		lora_end();
++		bench_leave(sm, now_ms);
++	}
++}
++#endif
++
+ void radio_sm_request(radio_sm_t *sm, const radio_req_t *req, uint32_t now_ms)
+ {
++#if CONFIG_LORA_TX
++	if (lora_requested() || lora_active()) {
++		if (req->type == RREQ_POWER_OFF || req->type == RREQ_STANDBY) {
++			lora_close(sm, now_ms);
++		} else if (req->type != RREQ_VOLUME && req->type != RREQ_VOLUME_HOLD && req->type != RREQ_VOLUME_OVERRIDE &&
++		           !(req->type == RREQ_PTT && !req->arg && sm->ptt)) {
++			return;
++		}
++	}
++#endif
+ #if CONFIG_TETRA
+ 	if (radio_mode_tetra(sm->view.ch.mode) && !sm->air_bench) {
+ 		if (req->type == RREQ_POWER_OFF || req->type == RREQ_STANDBY) {
+@@ -13477,6 +13507,87 @@
+ 	return rssi_dbm;
+ }
+ 
++#if CONFIG_LORA_TX
++static bool lora_send(radio_sm_t *sm, const lora_packet_t *p, uint32_t now_ms)
++{
++	static const subtone_t none = { TONE_NONE, 0 };
++	if (!lora_requested() || !lora_matches(p->hz) || !board.radio->tx_lora ||
++	    sm->view.state != RS_IDLE || sm->ptt || sm->hotspot || sm->standby || sm->power_off_req ||
++	    sm->set.tx_inhibit || sm->batt.level == BATT_CRITICAL || p->power >= board.power_count ||
++	    radio_tetra_requested() || radio_tetra_running() || radio_mode_tetra(sm->view.ch.mode) ||
++	    !aprs_amateur_hz(p->hz) || !tx_limit_allows(p->hz) || !board_in_band(p->hz, true) ||
++	    board_manual_fm_tx_only(p->hz) || board_hwopt_pending() != NULL)
++		return false;
++
++	lora_release();	// join the demodulator before keying, keep the window until the screen closes
++	sm->board_mode = RADIO_MODE_FM;
++	board.radio->set_mode(RADIO_MODE_FM);
++	if (!board.radio->tx_lora(p->p, p->len))
++		return false;
++	sm->view.state = RS_TX;
++	outputs(sm);
++	bool keyed = key_tx(sm, p->hz, RADIO_BW_12K5, p->power, &none);
++	bool ok = board.radio->tx_lora(NULL, 0) && keyed;	// discard even when the board refused to key
++	board.radio->tx_off();
++	sm->tx_end_ms = now_ms;
++	if (keyed)
++		sm->view.last_tx_ms = now_ms ? now_ms : 1u;
++	sm->view.state = RS_IDLE;
++	outputs(sm);
++	changed(sm);
++	return ok;
++}
++
++static bool lora_poll(radio_sm_t *sm, uint32_t now_ms)
++{
++	static const subtone_t none = { TONE_NONE, 0 };
++	if (!lora_requested() || sm->standby || sm->power_off_req || radio_tetra_requested()) {
++		lora_close(sm, now_ms);
++		return false;
++	}
++	if (!lora_active()) {
++		if (radio_tetra_running() || radio_mode_tetra(sm->view.ch.mode) || sm->air_bench ||
++		    sm->hotspot || sm->ptt || sm->view.state != RS_IDLE || sm->view.scan || sm->view.monitor ||
++		    sm->view.bcast || sm->view.am || sm->view.vfo_am || sm->aprs_phase != APRS_RF_OFF)
++			return false;
++#if CONFIG_TONE_SCAN
++		if (tone_scan_active(sm))
++			return false;
++#endif
++#if CONFIG_CW
++		if (cw_tool_in_use(sm) || sm->cw_audio_guard)
++			return false;
++#endif
++		aprs_rx_restore(sm, now_ms);
++		aprs_rx_stop();
++#if RADIO_MDC_RX
++		mdc_rx_stop(sm);
++#endif
++		bench_enter(sm, now_ms);
++		if (!sm->air_bench)
++			return false;
++		if (!lora_begin()) {
++			bench_leave(sm, now_ms);
++			return false;
++		}
++	}
++	uint32_t hz = lora_want_hz();
++	if (hz != lora_tuned_hz()) {
++		lora_release();
++		if (sm->board_mode != RADIO_MODE_DMR) {
++			sm->board_mode = RADIO_MODE_DMR;
++			board.radio->set_mode(RADIO_MODE_DMR);
++		}
++		if (!board_in_band(hz, false) || !board.radio->rx(hz, RADIO_BW_12K5, &none) || !lora_listen(hz))
++			return true;
++	}
++	const lora_packet_t *p = lora_packet(now_ms);
++	if (p)
++		lora_sent(lora_send(sm, p, now_ms));
++	return true;
++}
++#endif
++
+ void radio_sm_poll(radio_sm_t *sm, uint32_t now_ms)
+ {
+ #if CONFIG_MONITOR_SCAN
+@@ -13503,6 +13614,10 @@
+ 	}
+ 	follow_volume(sm);
+ 	battery_poll(sm, now_ms);
++#if CONFIG_LORA_TX
++	if (lora_poll(sm, now_ms))
++		return;
++#endif
+ #if CONFIG_BEEP
+ 	bool shared = voice_streaming();
+ 	if (sm->beep_due != BEEP_NONE && (int32_t)(now_ms - sm->beep_due_ms) >= 0) {
+@@ -13531,9 +13646,14 @@
+ 		return;
+ 	}
+ #if CONFIG_APRS
++	if (!BENCH_HELD(sm)
++#if CONFIG_TETRA
++	    && !radio_mode_tetra(sm->view.ch.mode) && !radio_tetra_requested()
++#endif
+ #if CONFIG_CW
+-	if (!cw_tool_in_use(sm) && !sm->cw_audio_guard)
+-#endif
++	    && !cw_tool_in_use(sm) && !sm->cw_audio_guard
++#endif
++	   )
+ 		aprs_poll(sm, now_ms);	// before battery saving: beacons are due while the receiver sleeps too
+ #endif
+ #if CONFIG_FM && CONFIG_BEEP
+@@ -13870,6 +13990,10 @@
+ void radio_sm_tick(radio_sm_t *sm, uint32_t now_ms)
+ {
+ #if CONFIG_TETRA
++#if CONFIG_LORA_TX
++	if (lora_active())
++		return;
++#endif
+ 	tetra_tick(sm, now_ms);
+ 	if (radio_tetra_running() || radio_mode_tetra(sm->view.ch.mode))
+ 		return;
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -1178,6 +1178,116 @@
+ msgid "Comment"
+ msgstr "Comentario"
+ 
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_ON_FOOT"
++msgid "On foot"
++msgstr "A pie"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_BICYCLE"
++msgid "Bicycle"
++msgstr "Bicicleta"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_CAR"
++msgid "Car"
++msgstr "Auto"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_MOTORBIKE"
++msgid "Motorbike"
++msgstr "Moto"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_TRUCK"
++msgid "Truck"
++msgstr "Camión"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_BOAT"
++msgid "Boat"
++msgstr "Barco"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_HOUSE"
++msgid "House"
++msgstr "Casa"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_VALUE_CAMP"
++msgid "Camp"
++msgstr "Campamento"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_LABEL_COMMENT"
++msgid "Comment"
++msgstr "Comentario"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_LABEL_COMMENT_EACH"
++msgid "Comment every"
++msgstr "Comentar cada"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_LABEL_ALTITUDE"
++msgid "Altitude"
++msgstr "Altitud"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_LABEL_SYMBOL"
++msgid "Symbol"
++msgstr "Símbolo"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_CUSTOM_MHZ"
++msgid "Custom MHz"
++msgstr "MHz manual"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_NOT_SAVED"
++msgid "Not saved"
++msgstr "Sin guardar"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_BAD_FREQUENCY"
++msgid "Frequency out of range"
++msgstr "Fuera de banda"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_BUSY"
++msgid "Receiver busy"
++msgstr "Receptor ocupado"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_PAUSED"
++msgid "Paused"
++msgstr "En pausa"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_HINT_FREQ_EDIT"
++msgid "OK save  * delete"
++msgstr "OK guarda  * borra"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_HINT_BEACON"
++msgid "OK change"
++msgstr "OK cambia"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_EMPTY"
++msgid "Nothing yet"
++msgstr "Sin paquetes"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_HINT_STATION"
++msgid "OK list  # message"
++msgstr "OK lista  # mensaje"
++
++#: core/lora/lora_tool.c
++msgctxt "LORA_HINT"
++msgid "OK details  # menu"
++msgstr "OK detalles  # menú"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_ADVERTISE_VOICE"
+ msgid "Advertise voice"
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -174,7 +174,7 @@
+ 		ui_svc_focus_target(0, false);
+ }
+ 
+-#if CONFIG_BACKLIGHT_TEST || CONFIG_TONE_SCAN || CONFIG_STARTUP_PIN || CONFIG_MONITOR_SCAN || CONFIG_CW || CONFIG_SATELLITE_TLE
++#if CONFIG_BACKLIGHT_TEST || CONFIG_TONE_SCAN || CONFIG_STARTUP_PIN || CONFIG_MONITOR_SCAN || CONFIG_CW || CONFIG_SATELLITE_TLE || CONFIG_LORA_TX
+ // Screens from the top down to stack level `from` run their leave hooks.
+ static void left(uint8_t from)
+ {
+@@ -270,6 +270,20 @@
+ 	update_focus_target();
+ 	dirty = true;
+ }
++
++#if CONFIG_LORA_TX
++bool ui_back_to(uint8_t scr)
++{
++	uint8_t at = sp;
++	while (at > 0 && stack[at].scr != scr)
++		at--;
++	if (at == 0)
++		return false;
++	while (sp > at)
++		ui_pop();
++	return true;
++}
++#endif
+ 
+ void ui_go_home(void)
+ {
+@@ -3718,6 +3732,13 @@
+ 		}
+ 	}
+ #endif
++#if CONFIG_LORA_TX
++	static uint32_t lora_drawn;
++	if (stack[sp].scr == SCR_LORA && now - lora_drawn >= 500u) {
++		lora_drawn = now;
++		dirty = true;
++	}
++#endif
+ #if CONFIG_TETRA
+ 	// The TETRA screens show a receiver with no radio view of its own: twice a second
+ 	static uint32_t tetra_drawn;
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -543,7 +543,10 @@
+ 	sb_init(&b, msg, sizeof msg);
+ 	sb_str(&b, TR(TOAST_SENDING_TO, "Sending to "));
+ 	sb_str(&b, name);
+-	ui_go_home();
++#if CONFIG_LORA_TX
++	if (!aprs || !ui_back_to(SCR_LORA))
++#endif
++		ui_go_home();
+ 	ui_toast(msg);
+ }
+ 
+@@ -8337,7 +8340,7 @@
+ // Internal tool IDs stay independent of the shortcuts assigned to visible rows.
+ enum { T_SCAN, T_POSITION, T_HOTSPOT, T_USB_NET, T_SFR, T_ROAM, T_DIAG, T_APRS, T_BATTERY, T_ZONE_OFFER,
+        T_ZONE_SCAN, T_RX_EXT, T_VFO_SCAN_LOW, T_VFO_SCAN_HIGH, T_TONE_SCAN, T_RSSI_GRAPH, T_MONITOR_SCAN, T_CW,
+-       T_SATELLITE, T_NXDN_CHMAP, T_FREQ_COPY, T_DTMF, T_TETRA, T_COUNT };
++       T_SATELLITE, T_NXDN_CHMAP, T_FREQ_COPY, T_DTMF, T_TETRA, T_LORA, T_COUNT };
+ 
+ // Defined with the generic settings groups below; appended to Tools so every existing tool keeps its number
+ #if CONFIG_SCAN && CONFIG_UI_SETTINGS
+@@ -8379,6 +8382,8 @@
+ 	}
+ 	if (i == T_TONE_SCAN)
+ 		return CONFIG_TONE_SCAN && board.radio != NULL && board.radio->rx_tone_test != NULL;
++	if (i == T_LORA)
++		return CONFIG_LORA_TX;
+ 	if (i == T_TETRA)
+ 		return CONFIG_TETRA;
+ #if CONFIG_ZONE_SHARE
+@@ -8445,6 +8450,9 @@
+ #if CONFIG_DTMF_MEMORY && CONFIG_DTMF
+ 		[T_DTMF] = TRX(TOOLS_DTMF, "DTMF"),
+ #endif
++#if CONFIG_LORA_TX
++		[T_LORA] = TRX(WORD_LORA, "LoRa APRS"),
++#endif
+ #if CONFIG_TETRA
+ 		[T_TETRA] = TRX(WORD_TETRA, "TETRA"),
+ #endif
+@@ -8626,6 +8634,9 @@
+ #endif
+ 	case T_ROAM: ui_push(SCR_ROAM, 0); break;
+ 	case T_APRS: ui_push(SCR_APRS, 0); break;
++#if CONFIG_LORA_TX
++	case T_LORA: ui_push(SCR_LORA, 0); break;
++#endif
+ #if CONFIG_TETRA
+ 	case T_TETRA: ui_tetra_open(); break;
+ #endif
+@@ -12178,6 +12189,9 @@
+ #endif
+ 
+ const ui_scr_def_t *const ui_scr[SCR_COUNT] = {
++#if CONFIG_LORA_TX
++	[SCR_LORA] = &ui_lora_screen,
++#endif
+ #if CONFIG_TETRA
+ 	[SCR_TETRA] = &ui_tetra_screen, [SCR_TETRA_GROUPS] = &ui_tetra_groups_screen,
+ 	[SCR_TETRA_VOICE] = &ui_tetra_voice_screen, [SCR_TETRA_INFO] = &ui_tetra_info_screen,
+diff --git a/core/ui/ui_nav.h b/core/ui/ui_nav.h
+--- a/core/ui/ui_nav.h
++++ b/core/ui/ui_nav.h
+@@ -99,6 +99,9 @@
+ 	SCR_TETRA_INFO,			// Tools > TETRA: the system, its options and groups, why no call is heard, searches,
+ 					// memories, one memory, the network (CONFIG_TETRA)
+ #endif
++#if CONFIG_LORA_TX
++	SCR_LORA,
++#endif
+ 	SCR_COUNT
+ } ui_scr_t;
+ 
+@@ -167,7 +170,7 @@
+ 	bool (*key)(const input_event_t *ev);		// screen keys before the list's own (true: used)
+ 	void (*draw)(void);				// own drawing instead of the list
+ 	void (*enter)(void);				// on push
+-#if CONFIG_BACKLIGHT_TEST || CONFIG_TONE_SCAN || CONFIG_MONITOR_SCAN || CONFIG_CW || CONFIG_SATELLITE_TLE
++#if CONFIG_BACKLIGHT_TEST || CONFIG_TONE_SCAN || CONFIG_MONITOR_SCAN || CONFIG_CW || CONFIG_SATELLITE_TLE || CONFIG_LORA_TX
+ 	void (*leave)(void);				// on leaving the stack (BACK, Home, replaced)
+ #endif
+ 	const ui_filter_def_t *filter;			// SF_FILTER: the rows before filtering (NULL: not a filtered list)
+@@ -196,6 +199,10 @@
+ #if CONFIG_BACKLIGHT_TEST
+ // The backlight tests: hold the light at a percent (0-100) against the dim and off times, or -1 to let it go
+ void ui_backlight_hold(int16_t percent);
++#endif
++#if CONFIG_LORA_TX
++extern const ui_scr_def_t ui_lora_screen;
++bool ui_back_to(uint8_t scr);
+ #endif
+ void ui_go_home(void);
+ void ui_toast(const char *text);
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -5699,6 +5699,13 @@
+ 	return y;
+ }
+ 
++#if CONFIG_LORA_TX
++int ui_draw_wrapped(const font_t *f, const char *t, int y, int y_end, color_t c)
++{
++	return wrap_text(f, t, y, y_end, true, c);
++}
++#endif
++
+ // The length of a text line's "Label:" (colon included) when the line starts with one: a colon within its first 20
+ // characters followed by a space or the line's end. 0 when it has none
+ static size_t label_len(const char *t)
+diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -260,6 +260,9 @@
+ void ui_draw_hint(const char *text, bool toast);
+ // The bottom row: the toast if there is one, else the hint (unless hints are off)
+ void ui_draw_bottom(const ui_state_t *s, const char *hint);
++#if CONFIG_LORA_TX
++int ui_draw_wrapped(const font_t *f, const char *t, int y, int y_end, color_t c);
++#endif
+ // The banner, if one is up, over the lower part of the screen
+ void ui_draw_banner(const ui_state_t *s);
+ 
+diff --git a/hal/hal_baseband.h b/hal/hal_baseband.h
+--- a/hal/hal_baseband.h
++++ b/hal/hal_baseband.h
+@@ -13,6 +13,10 @@
+ #include <stdbool.h>
+ 
+ typedef void (*hal_baseband_wide_fn_t)(const int16_t *s, uint16_t n, bool gap, void *ctx);
++
++#if CONFIG_LORA_TX
++enum { HAL_WIDE_FM, HAL_WIDE_IF };
++#endif
+ 
+ typedef struct {
+ 	// Receive: discriminator samples, signed 16 bit, positive = above the carrier
+@@ -37,6 +41,9 @@
+ 	// discriminator upside down. NULL: flat
+ 	const int16_t *rx_wide_eq;
+ 	uint8_t rx_wide_eq_n;
++#if CONFIG_LORA_TX
++	bool (*rx_wide_tap)(uint8_t tap);
++#endif
+ 	// Transmit: samples to the modulator, signed 16 bit
+ 	uint32_t tx_rate_hz;
+ 	uint16_t tx_lo_hz, tx_hi_hz;
+diff --git a/hal/hal_radio.h b/hal/hal_radio.h
+--- a/hal/hal_radio.h
++++ b/hal/hal_radio.h
+@@ -145,6 +145,10 @@
+ 	subtone_t (*frequency_copy_tone)(bool start);
+ 	bool (*monitor_tx_blocked)(void);
+ #endif
++#if CONFIG_LORA_TX
++	// Stage one LoRa frame for the next FM key-up. A zero length cancels it and reports delivery.
++	bool (*tx_lora)(const uint8_t *p, uint8_t len);
++#endif
+ } hal_radio_t;
+ 
+ #endif
+diff --git a/platform/hrc7000/dmr_glue.c b/platform/hrc7000/dmr_glue.c
+--- a/platform/hrc7000/dmr_glue.c
++++ b/platform/hrc7000/dmr_glue.c
+@@ -730,7 +730,17 @@
+ HRC_FLASHFUNC static uint32_t tap_time(void) { return air_on ? hrc7000_air_tap_time(AIR) : hrc_micros(); }
+ 
+ // The receive copy on the RF chip's DMR output (modem-hrc7000.md 10.1); no transmit path from the MCU
++#if CONFIG_LORA_TX
++static bool hrc_wide_tap(uint8_t tap)
++{
++	return brd != NULL && brd->air_wide_tap != NULL && brd->air_wide_tap(tap);
++}
++#endif
++
+ const hal_baseband_t hrc_baseband = {
++#if CONFIG_LORA_TX
++	.rx_wide_tap = hrc_wide_tap,
++#endif
+ 	.rx_rate_hz = HRC7000_AIR_RATE_HZ, .rx_channels = 1, .rx_lo_hz = HRC7000_AIR_RX_LO_HZ,
+ 	.rx_hi_hz = HRC7000_AIR_RX_HI_HZ, .rx_counts_per_khz = 0, .rx_start = tap_start, .rx_read = tap_read,
+ 	.rx_stop = tap_stop, .tx_start = NULL, .tx_write = NULL, .tx_stop = NULL, .now_us = air_now_us,
+diff --git a/platform/hrc7000/dmr_glue.h b/platform/hrc7000/dmr_glue.h
+--- a/platform/hrc7000/dmr_glue.h
++++ b/platform/hrc7000/dmr_glue.h
+@@ -35,6 +35,9 @@
+ 	// The air interface provider (hrc_air) has been checked on air on this board, receive and transmit: its fits lose
+ 	// AIR_FIT_UNTESTED
+ 	void (*air_wide)(bool on);
++#if CONFIG_LORA_TX
++	bool (*air_wide_tap)(uint8_t tap);
++#endif
+ 	bool air_verified;
+ } hrc_dmr_board_t;
+ 
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -2255,3 +2255,22 @@
+ 	for theme in 0 9 12; do \
+ 		if cmp -s "$$d/$$theme-call.png" "$$d/1-call.png" || cmp -s "$$d/$$theme-call.png" "$$d/$$theme-enc.png"; then exit 1; fi; \
+ 	done
++
++LORA_LIB := $(CORE)/lora/lora_tx.c
++loraTxTest: loraTxTest.c $(LORA_LIB) $(CORE)/lora/lora_tx.h
++	$(CC) $(CFLAGS) -o $@ $< $(LORA_LIB) -lm
++loraRxTest: loraRxTest.c $(LORA_LIB) $(CORE)/lora/lora_rx.c $(wildcard $(CORE)/lora/*.h)
++	$(CC) $(CFLAGS) -o $@ $< $(LORA_LIB) $(CORE)/lora/lora_rx.c -lm
++loraFdTest: loraFdTest.c $(LORA_LIB) $(ROOT)/boards/dm32/lora_fd6818.h
++	$(CC) $(CFLAGS) -o $@ $< $(LORA_LIB) -lm
++
++.PHONY: run-lora
++radioCoreTestLora: $(RCAPRS) $(wildcard $(CORE)/radio/*.h) $(wildcard $(CORE)/lora/*.h) $(wildcard $(CORE)/aprs/*.h)
++	$(CC) $(CFLAGS) $(CORE_HAL) -I. -DDMR_RX_TRACE=0 -DCONFIG_DMR_IP_GATEWAY=0 -DCONFIG_SFR=1 \
++		-DCONFIG_TETRA=1 -DCONFIG_LORA_TX=1 -o $@ $(RCAPRS) -lm
++
++run-lora: loraTxTest loraRxTest loraFdTest radioCoreTestLora
++	./loraTxTest
++	./loraRxTest
++	./loraFdTest
++	./radioCoreTestLora
+diff --git a/tests/host/loraFdTest.c b/tests/host/loraFdTest.c
+new file mode 100644
+--- /dev/null
++++ b/tests/host/loraFdTest.c
+@@ -0,0 +1,25 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 lyra XE1POC
++#include <stdio.h>
++#include <stdlib.h>
++#include "../../boards/dm32/lora_fd6818.h"
++#include "lora/lora_tx.h"
++
++int main(void)
++{
++	// Sweep both signs of both variants, covering the entire phase-correction range.
++	for (int hz = -75000; hz <= 75000; ++hz) {
++		uint16_t a = lora_dev_word(false, hz), b = lora_dev_word(true, hz);
++		if (((a & 0x3000u) != (hz < 0 ? 0x1000u : 0x3000u)) ||
++		    ((b & 0x3000u) != (hz < 0 ? 0x3000u : 0x1000u)) ||
++		    abs(lora_dev_hz16(false, a) - hz * 16) > 200 * 16 ||
++		    abs(lora_dev_hz16(true, b) - hz * 16) > 200 * 16) {
++			printf("bad deviation at %d Hz, A %04x B %04x\n", hz, a, b);
++			return 1;
++		}
++	}
++	if ((lora_dev_word(false, 62500) & 0x0FFFu) == (lora_dev_word(true, 62500) & 0x0FFFu))
++		return 1;
++	printf("LoRa FD6818 setups A/B OK, longest packet %u us\n", (unsigned)lora_air_us(LORA_SYMS_MAX));
++	return 0;
++}
+diff --git a/tests/host/loraRxTest.c b/tests/host/loraRxTest.c
+new file mode 100644
+--- /dev/null
++++ b/tests/host/loraRxTest.c
+@@ -0,0 +1,183 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 M17Forge contributors
++// The LoRa receiver (core/lora): packets made by lora_tx.c through one mixer branch 21 kHz wide at 32 kHz, off
++// frequency, with noise; a corrupted one; the feeder ahead of the worker
++#include <math.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include "lora/lora_rx.h"
++#include "lora/lora_tx.h"
++
++static int fails;
++#define CHECK(c) do { if (!(c)) { printf("%s:%d: %s\n", __func__, __LINE__, #c); fails++; } } while (0)
++
++#define OVER	4u			// samples made for one kept
++#define TUNED	2000
++static lora_rx_t rx;
++static lora_rx_packet_t got;
++static unsigned ngot, nbad;
++static double clock_ppm;		// the sender's symbols, besides what its carrier says
++
++static void on(const lora_rx_packet_t *p, void *ctx)
++{
++	(void)ctx;
++	if (!p->crc_ok) {
++		nbad++;
++		return;
++	}
++	got = *p;
++	ngot++;
++}
++
++static double gauss(void)
++{
++	double u = (rand() + 1.0) / (RAND_MAX + 2.0), v = rand() / (double)RAND_MAX;
++
++	return sqrt(-2 * log(u)) * cos(2 * M_PI * v);
++}
++
++// Turns of the packet's chirps, t s into it: the exact integral, as a jump of the frequency falls between two samples
++static double turns(const uint16_t *syms, unsigned n, double t)
++{
++	double c = t * LORA_BW, s = 0, dir = 1;
++	unsigned k = (unsigned)(c / LORA_CHIPS);
++
++	if (k >= LORA_PREAMBLE + 2 && k < LORA_PREAMBLE + 4) {
++		dir = -1;
++	} else if (k >= LORA_PREAMBLE + 4) {
++		c -= (LORA_PREAMBLE + 4) * (double)LORA_CHIPS;
++		if (c < LORA_CHIPS / 4) {
++			return -(c * c / (2.0 * LORA_CHIPS) - c / 2);
++		}
++		c -= LORA_CHIPS / 4;
++		k = (unsigned)(c / LORA_CHIPS);
++		if (k >= n)
++			return 0;
++		s = syms[k];
++	} else if (k >= LORA_PREAMBLE) {
++		s = 8 * (k - LORA_PREAMBLE + 1);
++	}
++	c = fmod(c, LORA_CHIPS) + s;
++	if (c >= LORA_CHIPS)
++		c -= LORA_CHIPS;
++	return dir * (c * c / (2.0 * LORA_CHIPS) - c / 2 - (s * s / (2.0 * LORA_CHIPS) - s / 2));
++}
++
++// The packet, off Hz away on a carrier of 433 MHz, snr dB in 125 kHz (the noise that falls in the window), lead s of
++// silence before. A 2 x 4th order low pass at 10.5 kHz stands for the radio's
++static void send(const uint8_t *p, uint8_t len, double off, double snr, double lead, unsigned spoil, bool late)
++{
++	uint16_t syms[LORA_SYMS_MAX], n = lora_symbols(p, len, syms);
++	double fs = LORA_RX_HZ * OVER, ph = 0.4, z[4][2] = { { 0 } }, air = lora_air_us(n) * 1e-6;
++	double nd = sqrt(pow(10, -snr / 10) * fs / 2 / 125000), k = 1 / tan(M_PI * 10500 / fs);
++	long total = (long)((lead + air + 0.15) * fs) / OVER * OVER;
++	int16_t block[64];
++	unsigned fill = 0;
++
++	if (spoil)
++		for (unsigned i = 20; i < 20 + spoil; i++)
++			syms[i] ^= 0x5A8;
++	for (long i = 0; i < total; i++) {
++		double t = i / fs - lead, x = 0;
++
++		t *= 1 + off / 433.775e6 + clock_ppm * 1e-6;
++		if (t >= 0 && t < air) {
++			ph = 0.4 + 2 * M_PI * (turns(syms, n, t) + (off + TUNED) * (i / fs - lead));
++			x = cos(ph);
++		}
++		x = 0.7 * x + 0.7 * nd * gauss();
++		for (unsigned s = 0; s < 4; s++) {	// Butterworth, order 8
++			double q = 2 * cos(M_PI * (2 * s + 1) / 16), a0 = k * k + q * k + 1;
++			double y = x / a0 + z[s][0];
++
++			z[s][0] = 2 * x / a0 - 2 * (1 - k * k) / a0 * y + z[s][1];
++			z[s][1] = x / a0 - (k * k - q * k + 1) / a0 * y;
++			x = y;
++		}
++		if (i % OVER)
++			continue;
++		x *= 4000 / (1 + nd);
++		block[fill++] = (int16_t)(x > 32767 ? 32767 : x < -32768 ? -32768 : x);
++		if (fill == 64) {
++			fill = 0;
++			lora_rx_feed(&rx, block, 64);
++			// late: only when 60 ms wait, as a worker held up
++			if (!late || rx.head - rx.next > 2900u)
++				while (lora_rx_work(&rx)) { }
++		}
++	}
++}
++
++int main(void)
++{
++	static const char text[] = "<\xff\x01TEST-7>APLRT1,WIDE1-1:!4100.00N/00200.00E>LoRa receive test";
++	const uint8_t *p = (const uint8_t *)text;
++	uint8_t len = sizeof text - 1;
++	static const struct { double off, snr; } at[] = {
++		{ 0, 30 }, { 2500, 20 }, { -2500, 10 }, { 900, 0 }, { -1500, 0 }, { 4000, 10 }, { -4300, 10 }, { 1300, -5 }, { -700, -4 }, { 600, -13 },
++		{ -2100, -13 },
++	};
++
++	srand(7);
++	for (unsigned i = 0; i < sizeof at / sizeof at[0]; i++) {
++		lora_rx_open(&rx, 433, TUNED, on, NULL);
++		ngot = 0;
++		send(p, len, at[i].off, at[i].snr, 0.2 + 0.0137 * i, 0, i & 1);
++		if (ngot != 1)
++			printf("off %.0f Hz, %.0f dB: %u packets, %u starts\n", at[i].off, at[i].snr, ngot, (unsigned)rx.tries);
++		CHECK(ngot == 1 && got.len == len && memcmp(got.p, p, len) == 0);
++		CHECK(abs(got.off_hz - (int)at[i].off) < 150);
++		CHECK(rx.lost == 0);
++	}
++	// Long APRS beacon with its three-byte prefix, then the full modem payload.
++	static const uint8_t lengths[] = { 112, LORA_LEN_MAX };
++	uint8_t max_beacon[LORA_LEN_MAX];
++	static const char report[] = "<\xff\x01TEST-7>APZRDF,WIDE1-1:=0147.00N/10346.00E>086/049439.125MHz D023 -760 /A=000185 ";
++	memset(max_beacon, 'x', sizeof max_beacon);
++	memcpy(max_beacon, report, sizeof report - 1u);
++	for (unsigned i = 0; i < sizeof lengths / sizeof lengths[0]; i++) {
++		lora_rx_open(&rx, 433, TUNED, on, NULL);
++		ngot = nbad = 0;
++		send(max_beacon, lengths[i], 100, 30, 0.2, 0, false);
++		CHECK(ngot == 1 && nbad == 0 && got.len == lengths[i] &&
++		      memcmp(got.p, max_beacon, lengths[i]) == 0);
++		CHECK(rx.lost == 0);
++	}
++	// Clocks that are off apart from the carrier, either way
++	for (int i = -1; i <= 1; i += 2) {
++		lora_rx_open(&rx, 433, TUNED, on, NULL);
++		ngot = 0;
++		clock_ppm = 12 * i;
++		send(p, len, 1500, 0, 0.2, 0, false);
++		CHECK(ngot == 1 && got.len == len && memcmp(got.p, p, len) == 0);
++	}
++	clock_ppm = 0;
++	// Short, and right after another one, with no reset between
++	lora_rx_open(&rx, 433, TUNED, on, NULL);
++	ngot = 0;
++	send(p, 6, 100, 15, 0.1, 0, false);
++	send(p, 20, 100, 15, 0.05, 0, false);
++	CHECK(ngot == 2 && got.len == 20);
++	// Whole symbols wrong: heard, not passed for good
++	ngot = nbad = 0;
++	send(p, len, 100, 15, 0.1, 12, false);
++	CHECK(ngot == 0 && nbad == 1);
++	// Noise alone, and nothing at all
++	ngot = nbad = 0;
++	send(p, 6, 100, -60, 2, 0, false);
++	CHECK(ngot == 0 && nbad == 0);
++	int16_t zero[64] = { 0 };
++	for (unsigned i = 0; i < 1000; i++) {
++		lora_rx_feed(&rx, zero, 64);
++		while (lora_rx_work(&rx)) { }
++	}
++	CHECK(ngot == 0 && nbad == 0);
++	// The worker away for longer than the ring
++	for (unsigned i = 0; i < 200; i++)
++		lora_rx_feed(&rx, zero, 64);
++	while (lora_rx_work(&rx)) { }
++	CHECK(rx.lost == 1);
++	printf(fails ? "loraRxTest: %d failures\n" : "loraRxTest: OK\n", fails);
++	return fails != 0;
++}
+diff --git a/tests/host/loraTxTest.c b/tests/host/loraTxTest.c
+new file mode 100644
+--- /dev/null
++++ b/tests/host/loraTxTest.c
+@@ -0,0 +1,52 @@
++// SPDX-License-Identifier: GPL-3.0-or-later
++// Copyright (c) 2026 M17Forge contributors
++// LoRa packets (core/lora/lora_tx.c): the symbols of a packet gr-lora_sdr decodes with its CRC valid, the sweep's shape
++#include <stdio.h>
++#include <string.h>
++#include "lora/lora_tx.h"
++
++static int failures, checks;
++#define CHECK(c, ...) do { checks++; if (!(c)) { failures++; printf("FAIL %s:%d: ", __FILE__, __LINE__); \
++	printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++int main(void)
++{
++	static const char msg[] = "<\xff\x01" "N0CALL>APZM17:>M17Forge";
++	static const uint16_t want[] = {
++		3289, 117, 897, 1585, 3549, 3077, 1141, 1369, 3097, 3721, 2077, 3377, 1933, 49, 1721, 2885, 921,
++		1077, 2541, 3057, 2397, 845, 493, 2345, 2437, 3253, 737, 513, 4061, 1833, 1873, 525, 3273, 1, 4093,
++		1, 1021, 1
++	};
++	const uint16_t n_want = sizeof(want) / sizeof(want[0]);
++	uint16_t s[LORA_SYMS_MAX];
++	uint8_t p[LORA_LEN_MAX] = { 0 };
++	uint16_t n = lora_symbols((const uint8_t *)msg, (uint8_t)strlen(msg), s);
++
++	CHECK(n == n_want && memcmp(s, want, sizeof(want)) == 0, "symbols, %u of them", n);
++	CHECK(lora_symbols(p, 1, s) == 0 && lora_symbols(p, LORA_LEN_MAX + 1u, s) == 0, "a length out of range");
++	for (uint8_t len = 2; len <= LORA_LEN_MAX; len++) {
++		n = lora_symbols(p, len, s);
++		CHECK(n == LORA_SYMS(len) && n <= LORA_SYMS_MAX, "%u bytes: %u symbols", len, n);
++	}
++
++	n = lora_symbols((const uint8_t *)msg, (uint8_t)strlen(msg), s);
++	uint32_t air = lora_air_us(n);
++	CHECK(air == 401408u + n * LORA_SYM_US, "time on air %u", (unsigned)air);
++	// The preamble rises across the band, the sync word starts 8 and 16 bins up, then the down-chirps
++	CHECK(lora_offset_hz(s, n, 0) == -62500, "start");
++	CHECK(lora_offset_hz(s, n, LORA_SYM_US / 2) == 0, "middle");
++	CHECK(lora_offset_hz(s, n, LORA_SYM_US - 1) > 62400, "end");
++	CHECK(lora_offset_hz(s, n, 8 * LORA_SYM_US) == -62500 + 244, "sync 1");
++	CHECK(lora_offset_hz(s, n, 9 * LORA_SYM_US) == -62500 + 488, "sync 2");
++	CHECK(lora_offset_hz(s, n, 10 * LORA_SYM_US) == 62500, "down-chirp");
++	for (uint32_t t = 0; t < air; t += 97) {
++		int32_t f = lora_offset_hz(s, n, t);
++		CHECK(f >= -62500 && f <= 62500, "%d Hz at %u us", (int)f, (unsigned)t);
++	}
++	for (uint16_t i = 0; i < n; i++) {
++		int32_t f = lora_offset_hz(s, n, 401408u + i * LORA_SYM_US);
++		CHECK(f == (int32_t)(s[i] * 15625u / 512u) - 62500, "symbol %u starts at %d Hz", i, (int)f);
++	}
++	printf("%d checks, %d failures\n", checks, failures);
++	return failures != 0;
++}
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -1757,6 +1757,123 @@
+ void radio_tetra_select(uint32_t hz, bool direct) { tetra_hz = hz; tetra_direct = direct; }
+ 
+ static void run(uint32_t ms);
++#if CONFIG_LORA_TX
++#include "lora/lora_tool.h"
++// Model only the foreground receiver. The radio state machine and APRS queues below are real.
++static bool lwant, lrun, lsend, lstaged, ldelivered;
++static uint32_t lfreq = 433775000u, ltuned;
++static lora_packet_t ltest_packet = { .hz = 433775000u, .power = 1, .len = 4, .p = { '<', 0xff, 1, 'T' } };
++bool lora_requested(void) { return lwant; }
++bool lora_active(void) { return lrun; }
++bool lora_begin(void) { CHECK(!tetra_live); aprs_lora_link(true); return lrun = true; }
++void lora_release(void) { ltuned = 0; }
++void lora_end(void) { lora_release(); aprs_lora_link(false); lrun = false; }
++uint32_t lora_want_hz(void) { return lfreq - 2000u; }
++uint32_t lora_tuned_hz(void) { return ltuned; }
++bool lora_matches(uint32_t hz) { return ltuned && hz == ltuned + 2000u; }
++bool lora_listen(uint32_t hz) { CHECK(lrun && !tetra_live); ltuned = hz; return true; }
++const lora_packet_t *lora_packet(uint32_t ms) { (void)ms; return lsend ? &ltest_packet : NULL; }
++void lora_sent(bool ok) { lsend = false; ldelivered = ok; }
++static bool stage_lora(const uint8_t *p, uint8_t len)
++{
++	if (len) {
++		CHECK(p && len == ltest_packet.len && !ltuned && !hw.keyed && hw_mode == RADIO_MODE_FM);
++		return lstaged = true;
++	}
++	CHECK(lstaged && !p);
++	lstaged = false;
++	return hw.keyed;
++}
++
++static void test_lora_tool(void)
++{
++	setup_codeplug();
++	start();
++	fake_radio.tx_lora = stage_lora;
++	req(RREQ_VFO_SET, 439125000);
++	req(RREQ_VFO_TX, 431525000);
++	aprs_cfg_t cfg;
++	aprs_get_cfg(&cfg);
++	cfg.region = APRS_REGION_CUSTOM;
++	cfg.freq_hz = 144390000;
++	cfg.rx_on = cfg.rx_auto_tune = true;
++	aprs_set_cfg(&cfg, now);
++	run(100);
++	CHECK(sm.aprs_rx_overlay && hw.rx_hz == 144390000);
++	lwant = true;
++	run(50);
++	CHECK(lrun && sm.air_bench && !sm.aprs_rx_overlay && hw.rx_hz == 433773000);
++	req(RREQ_PTT, 1);
++	req(RREQ_PTT, 0);
++	req(RREQ_VFO_SET, 144500000);
++	CHECK(!hw.tx_calls && !sm.ptt && hw.rx_hz == 433773000);
++	sm.set.tx_inhibit = true;
++	lsend = true;
++	run(3u * RADIO_POLL_MS);
++	CHECK(!lsend && !ldelivered && !hw.tx_calls && !lstaged);
++	sm.set.tx_inhibit = false;
++	sm.batt.level = BATT_CRITICAL;
++	lsend = true;
++	radio_sm_poll(&sm, now);
++	CHECK(!lsend && !ldelivered && !hw.tx_calls && !lstaged);
++	sm.batt.level = BATT_OK;
++	lfreq = ltest_packet.hz = 465000000;
++	lsend = true;
++	run(3u * RADIO_POLL_MS);
++	CHECK(hw.rx_hz == 464998000 && !ldelivered && !hw.tx_calls);
++	lfreq = 439912500;
++	lsend = true;	// previous frame's frequency does not match the new channel
++	run(3u * RADIO_POLL_MS);
++	CHECK(hw.rx_hz == 439910500 && !ldelivered && !hw.tx_calls);
++	ltest_packet.hz = lfreq;
++	tx_fail = lsend = true;
++	run(3u * RADIO_POLL_MS);
++	CHECK(!ldelivered && !lstaged && !hw.keyed && ltuned == 439910500);
++	tx_fail = false;
++	lsend = true;
++	run(3u * RADIO_POLL_MS);
++	CHECK(ldelivered && !lstaged && hw.tx_calls == 1 && hw.tx_hz == lfreq && !hw.keyed);
++	CHECK(lrun && hw_mode == RADIO_MODE_DMR && hw.rx_hz == lora_want_hz());
++
++	aprs_set_test_call("Q1TST");
++	char out[128];
++	CHECK(aprs_send_message("Q1ABC-9", "Hola"));
++	size_t n = aprs_lora_take("WIDE1-1", out, sizeof out, now);
++	CHECK(n && strstr(out, ",WIDE1-1::Q1ABC-9  :Hola{"));
++	CHECK(!aprs_lora_take("", out, sizeof out, now + 100));
++	CHECK(aprs_lora_take("", out, sizeof out, now + 31000) && !strstr(out, "WIDE1-1"));
++	const char *line = "Q1ABC-9>APRS:!4903.50N/07201.75W[Test";
++	aprs_lora_rx(line, strlen(line), now);
++	aprs_station_t st;
++	CHECK(aprs_station(0, &st) && st.has_pos && !strcmp(st.call, "Q1ABC-9"));
++	aprs_view_t view;
++	aprs_get_view(&view);
++	char msg[96];
++	snprintf(msg, sizeof msg, "Q1ABC-9>APRS::%-9s:Hi{42", view.call);
++	aprs_lora_rx(msg, strlen(msg), now);
++	CHECK(aprs_lora_take("", out, sizeof out, now) && strstr(out, ":ack42"));
++	lwant = false;
++	run(60);
++	CHECK(!lrun && !sm.air_bench && !ltuned && hw.rx_hz == 144390000);
++	CHECK(!aprs_lora_take("", out, sizeof out, now + 200000));
++	tetra_tools = true;
++	tetra_hz = 442500000;
++	run(60);
++	CHECK(tetra_live && !lrun && !sm.aprs_rx_overlay && hw.rx_hz == tetra_hz);
++	lwant = true;
++	run(60);
++	CHECK(!lrun && tetra_live && hw.rx_hz == tetra_hz);
++	lwant = tetra_tools = false;
++	run(60);
++	cfg.rx_on = false;
++	aprs_set_cfg(&cfg, now);
++	run(100);
++	CHECK(!sm.aprs_rx_overlay && hw.rx_hz == 439125000 && sm.view.ch.tx_hz == 431525000);
++	aprs_set_test_call("");
++	fake_radio.tx_lora = NULL;
++}
++#endif
++
+ static void test_tetra_channel(void)
+ {
+ 	setup_codeplug();
+@@ -15805,6 +15922,9 @@
+ 	test_power();
+ #if CONFIG_TETRA
+ 	test_tetra_channel();
++#if CONFIG_LORA_TX
++	test_lora_tool();
++#endif
+ #endif
+ 	test_vfo();
+ 	test_vfo_quick_settings_kept();

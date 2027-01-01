@@ -1,0 +1,384 @@
+diff --git a/core/ui/custom_ui.inc b/core/ui/custom_ui.inc
+--- a/core/ui/custom_ui.inc
++++ b/core/ui/custom_ui.inc
+@@ -38,10 +38,16 @@
+ #define CU_BODY_Y	(CU_STRIP_Y + CU_STRIP_H + CU_GAP)
+ #define CU_BAR_H	30
+ 
++// A fixed-color theme can override the palette without changing the menu layout.
++static bool cu_style_selected(void)
++{
++	return (ui_style == UI_STYLE_BUBBLE_PINK ||
++		(ui_style >= UI_STYLE_BUBBLE_TAN && ui_style <= UI_STYLE_BUBBLE_LIGHT_PINK)) && ui_style_available();
++}
++
+ static bool custom_ui_enabled(void)
+ {
+-	return (ui_style == UI_STYLE_BUBBLE_PINK || (ui_style >= UI_STYLE_BUBBLE_TAN && ui_style <= UI_STYLE_BUBBLE_LIGHT_PINK)) && ui_style_available() &&
+-	       (ui_theme == UI_THEME_DARK || ui_theme == UI_THEME_LIGHT);
++	return cu_style_selected() && (ui_theme == UI_THEME_DARK || ui_theme == UI_THEME_LIGHT);
+ }
+ 
+ #define cu_p (cu_buf.palette)
+@@ -397,7 +403,10 @@
+ static int cu_text_px(int px, int x, int cy, const char *s, color_t c, int align, int max_w)
+ {
+ 	const font_t *font = px >= 40 ? ui_layout.large : px >= 25 ? ui_layout.medium : ui_layout.small;
+-	if (gfx_text_width(font, s) > max_w)
++	// A short menu label fits the shared 32-pixel face inside a 45-pixel card.
++	if (px == 31 && gfx_text_width(ui_layout.large, s) <= max_w)
++		font = ui_layout.large;
++	else if (gfx_text_width(font, s) > max_w)
+ 		font = ui_layout.small;
+ 	return cu_text(font, x, cy, s, c, align, max_w);
+ }
+@@ -491,6 +500,8 @@
+ 	ui_strip_draws++;
+ 	const font_t *f = ui_layout.small, *tn = ui_layout.tiny;
+ 	int w = gfx_width(), cy = CU_STRIP_Y + CU_STRIP_H / 2;
++	if (w < 240 && lang_wide(lang_current()))
++		f = tn;
+ 	cu_bubble(CU_STRIP_X_PAD, CU_STRIP_Y, w - 2 * CU_STRIP_X_PAD, CU_STRIP_H, 9, CU_BOX);
+ 
+ 	const char *word = TR(TOP_STATE_IDLE, "IDLE");
+@@ -509,7 +520,9 @@
+ 		word = "RX"; fill = CU_RXC; ink = CU_RXINK; idle = false;
+ 	}
+ #endif
+-	int pw = cu_tw(f, word) + 14;
++	// Leave room for the mode beside a full battery on the inset display.
++	int gap = w < 240 ? 4 : 8;
++	int pw = cu_tw(f, word) + (w < 240 ? 8 : 14);
+ 	if (pw < 46)
+ 		pw = 46;
+ 	int px = CU_STRIP_X_PAD + 5;
+@@ -520,7 +533,7 @@
+ 		cu_bubble(px, CU_STRIP_Y + 4, pw, 24, 5, fill);
+ 		cu_text(f, px + pw / 2, cy, word, ink, CU_CENTER, pw);
+ 	}
+-	int x = px + pw + 8;
++	int x = px + pw + gap;
+ 
+ 	// Right side, right to left: battery percent, battery, signal
+ 	int rx = w - CU_STRIP_X_PAD - 5;
+@@ -534,7 +547,7 @@
+ 		uint8_t low = s->low_batt_pct ? s->low_batt_pct : 15;
+ 		bool warn = s->battery_pct <= low;
+ 		cu_text(f, rx - tw, cy, pct, warn ? CU_WARN : CU_TAN, CU_LEFT, 999);
+-		rx -= tw + 8 + 32;	// a gap, then the battery with its nub
++		rx -= tw + gap + 32;	// a gap, then the battery with its nub
+ 		cu_battery(rx, cy, s->battery_pct, warn ? CU_WARN : CU_TAN);
+ 		rx -= 10;
+ 	}
+@@ -1128,21 +1141,39 @@
+ 
+ // ---- lists: the menu and every submenu ---------------------------------------------------------------------
+ 
+-#if CONFIG_UI_BUBBLE_FONT
++enum { CU_LIST_TOP = CU_BODY_Y + 17, CU_LIST_HEIGHT = 45, CU_LIST_STEP = CU_LIST_HEIGHT + CU_GAP };
++
++// Zero delegates text pages, search results and other styles to the standard lists.
++static int cu_list_rows(const ui_list_t *l)
++{
++	if (l->body || l->header || !cu_style_selected())
++		return 0;
++	return (gfx_height() - CU_BAR_H - CU_STRIP_Y - CU_LIST_TOP) / CU_LIST_STEP;
++}
++
+ static __attribute__((noinline)) bool cu_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
+ {
+-	cu_pal();
+-	if (l->body != NULL || l->header != NULL || gfx_width() < 200 || gfx_height() < 300)
+-		return false;	// text pages and search results keep their own layout
++	int rows = cu_list_rows(l);
++	if (!rows)
++		return false;
+ 	const ui_layout_t *L = &ui_layout;
+-	int w = gfx_width(), h = gfx_height();
+-	int top = CU_BODY_Y + 17, bot = h - CU_BAR_H - CU_STRIP_Y - CU_GAP;
+-	int rowh = 45, step = rowh + CU_GAP;
+-	int rows = (bot - top + CU_GAP) / step;
+-	if (rows < 1)
+-		rows = 1;
+-	gfx_clear(CU_BG);
+-	cu_strip(v, s, v->state, NULL);
++	int w = gfx_width();
++	bool palette = custom_ui_enabled();
++	if (palette) {
++		cu_pal();
++		gfx_clear(CU_BG);
++		cu_strip(v, s, v->state, NULL);
++	} else {
++		// Keep night, black/orange and high-contrast colors, including the status strip.
++		// Only the list's scratch palette changes. The next screen still sees ui_col.
++		cu_p = (cu_palette_t){
++			.paper = ui_col.bg, .box = ui_col.bg, .tan = ui_col.fg, .dim = ui_col.dim,
++			.line = ui_col.line, .sel = ui_col.focus, .ink = ui_col.focus_fg,
++			.warn = ui_col.warn, .edit = ui_col.warn, .heard = ui_col.fg,
++		};
++		gfx_clear(ui_col.bg);
++		ui_draw_top(v, s, NULL, NULL);
++	}
+ 
+ 	uint16_t first = l->top != NULL ? *l->top : 0;
+ 	if (l->focus < first)
+@@ -1154,8 +1185,9 @@
+ 	if (l->top != NULL)
+ 		*l->top = first;
+ 	if (l->count == 0 && l->empty != NULL)
+-		cu_text(L->small, w / 2, top + 20, l->empty, CU_DIM, CU_CENTER, w - 24);
+-
++		cu_text(L->small, w / 2, CU_LIST_TOP + 20, l->empty, CU_DIM, CU_CENTER, w - 24);
++
++	bool wide = lang_wide(lang_current());
+ 	ui_item_t *it = &cu_buf.item;
+ 	cu_list_buf_t *frame = &cu_buf.page.list;
+ 	for (int r = 0; r < rows && first + r < l->count; r++) {
+@@ -1164,21 +1196,35 @@
+ 		it->num = 0;
+ 		it->flags = 0;
+ 		l->item(i, it);
+-		int y = top + r * step;
++		int y = CU_LIST_TOP + r * CU_LIST_STEP;
+ 		bool focus = i == l->focus && !(it->flags & UI_ITEM_INFO);
+ 		color_t bg = focus ? ((it->flags & UI_ITEM_EDIT) ? CU_AMBER : CU_SEL) : CU_BOX;
+-		color_t fg = focus ? ((it->flags & UI_ITEM_EDIT) ? CU_ONCOL : CU_INK) : (it->flags & UI_ITEM_DIM) ? CU_LINE : (it->flags & UI_ITEM_WARN) ? CU_WARN : CU_TAN;
+-		color_t vfg = focus ? ((it->flags & UI_ITEM_EDIT) ? CU_ONCOL : CU_INK) : (it->flags & UI_ITEM_TEMP) ? CU_WARN : CU_DIM;
+-		cu_bubble_sel(CU_STRIP_X_PAD, y, w - 2 * CU_STRIP_X_PAD, rowh, 11, bg);
++		color_t ink = (it->flags & UI_ITEM_EDIT) ? (palette ? CU_ONCOL : ui_col.bg) : CU_INK;
++		color_t fg = focus ? ink : (it->flags & UI_ITEM_DIM) ? CU_LINE : (it->flags & UI_ITEM_WARN) ? CU_WARN : CU_TAN;
++		color_t vfg = focus ? ink : (it->flags & UI_ITEM_TEMP) ? CU_WARN : CU_DIM;
++		int width = w - 2 * CU_STRIP_X_PAD;
++		if (!palette && !focus)
++			cu_bubble_outline(CU_STRIP_X_PAD, y, width, CU_LIST_HEIGHT, 11, 1, CU_LINE, bg);
++		else
++			cu_bubble_sel(CU_STRIP_X_PAD, y, width, CU_LIST_HEIGHT, 11, bg);
+ 
+ 		sbuf_t b;
+ 		sb_init(&b, frame->text, sizeof frame->text);
+-		if (it->num) {
++		int pad = CU_STRIP_X_PAD + 10, left = pad;
++		// Wide-script glyphs have a fixed 16-pixel height. Center the shortcut
++		// and the translated label independently so they share a midline.
++		if (it->num && wide) {
++			frame->label[0] = it->num;
++			frame->label[1] = 0;
++			left += cu_text_px(31, left, y + CU_LIST_HEIGHT / 2, frame->label, fg, CU_LEFT, 24) + 10;
++		} else if (it->num) {
+ 			sb_chr(&b, it->num);
+ 			sb_str(&b, "  ");
+ 		}
+ 		sb_str(&b, it->label);
+-		cu_upper(frame->label, sizeof frame->label, frame->text);
++		if (palette)
++			cu_upper(frame->label, sizeof frame->label, frame->text);
++		const char *label = palette ? frame->label : frame->text;
+ 		if (it->flags & UI_ITEM_EDIT) {
+ 			sb_init(&b, frame->val, sizeof frame->val);
+ 			sb_chr(&b, '<');
+@@ -1187,12 +1233,26 @@
+ 		} else {
+ 			str_copy(frame->val, sizeof frame->val, it->value);
+ 		}
+-		int avail = w - 2 * CU_STRIP_X_PAD - 28;
++		int avail = w - pad - left;
++		// Use both lines of the card before shortening a long setting or value.
++		if (frame->val[0] && !strchr(frame->val, TEXT_ALT_OPEN[0])) {
++			int value_w = cu_tw(L->small, frame->val), label_w = cu_tw(L->small, label);
++			if (value_w > avail / 2 || label_w + value_w + 10 > avail) {
++				// The longest fixed-width style names need all 26 columns on inset panels.
++				if (wide && !it->num && (label_w > avail || value_w > avail)) {
++					left = pad = CU_STRIP_X_PAD + 3;
++					avail = w - 2 * pad;
++				}
++				cu_text(label_w > avail ? L->tiny : L->small, left, y + 12, label, fg, CU_LEFT, avail);
++				cu_text(value_w > avail ? L->tiny : L->small, w - pad, y + 33, frame->val, vfg, CU_RIGHT, avail);
++				continue;
++			}
++		}
+ 		int vw = 0;
+ 		if (frame->val[0]) {
+-			vw = cu_text_px(22, w - CU_STRIP_X_PAD - 14, y + rowh / 2, frame->val, vfg, CU_RIGHT, avail / 2) + 10;
+-		}
+-		cu_text_px(31, CU_STRIP_X_PAD + 12, y + rowh / 2, frame->label, fg, CU_LEFT, avail - vw);
++			vw = cu_text_px(22, w - pad, y + CU_LIST_HEIGHT / 2, frame->val, vfg, CU_RIGHT, avail / 2) + 10;
++		}
++		cu_text_px(wide ? 22 : 31, left, y + CU_LIST_HEIGHT / 2, label, fg, CU_LEFT, avail - vw);
+ 	}
+ 
+ 	const char *title = l->name != NULL ? l->name : l->prefix;
+@@ -1201,18 +1261,20 @@
+ 		cu_upper(frame->title, sizeof frame->title, title);
+ 	if (s->toast == NULL)
+ 		cu_text(L->tiny, w / 2, CU_STRIP_Y + CU_STRIP_H + 9, frame->title, CU_HEARD, CU_CENTER, w - 24);
+-	cu_bottom(s, l->hint, false);
++	if (palette)
++		cu_bottom(s, l->hint, false);
++	else
++		ui_draw_bottom(s, l->hint);
+ 	int cy = CU_STRIP_Y + CU_STRIP_H + 9;
+ 	if (first > 0)
+ 		for (int k = 0; k < 7; k++)
+-			gfx_hline(w / 2 - 52 - k / 2, cy - 4 + k, 2 * (k / 2) + 1, CU_TAN);
++			gfx_hline(7 - k / 2, cy - 4 + k, 2 * (k / 2) + 1, CU_HEARD);
+ 	if (first + rows < l->count)
+ 		for (int k = 0; k < 7; k++)
+-			gfx_hline(w / 2 + 52 - (6 - k) / 2, cy - 4 + k, 2 * ((6 - k) / 2) + 1, CU_TAN);
++			gfx_hline(w - 8 - (6 - k) / 2, cy - 4 + k, 2 * ((6 - k) / 2) + 1, CU_HEARD);
+ 	ui_draw_banner(s);
+ 	return true;
+ }
+-#endif
+ 
+ // ---- Quick settings ---------------------------------------------------------------------------------------------
+ 
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -123,9 +123,9 @@
+ #if CONFIG_DUAL_WATCH
+ static bool cu_home_dual(const radio_view_t *v, const ui_state_t *s);
+ #endif
+-#if CONFIG_UI_BUBBLE_FONT
++static int cu_list_rows(const ui_list_t *l);
+ static bool cu_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l);
+-#else
++#if !CONFIG_UI_BUBBLE_FONT
+ static void cu_compact_palette(void);
+ #endif
+ #endif
+@@ -6047,6 +6047,11 @@
+ 
+ int ui_list_rows(const ui_list_t *l)
+ {
++#if CONFIG_UI_KAWAII && CONFIG_UI_BUBBLES
++	int rows = cu_list_rows(l);
++	if (rows)
++		return rows;
++#endif
+ 	int y = list_top(NULL, NULL, l, false);
+ 	if (l->body != NULL)
+ 		y = wrap_text(ui_layout.small, l->body, y, y + (ui_layout.hint_y - y) / 2 + ui_layout.small->h, false, 0) + 2;
+@@ -6166,8 +6171,8 @@
+ 
+ void ui_draw_list(const radio_view_t *v, const ui_state_t *s, const ui_list_t *l)
+ {
+-#if CONFIG_UI_KAWAII && CONFIG_UI_BUBBLES && CONFIG_UI_BUBBLE_FONT
+-	if (custom_ui_enabled() && cu_list(v, s, l))
++#if CONFIG_UI_KAWAII && CONFIG_UI_BUBBLES
++	if (cu_list(v, s, l))
+ 		return;
+ #endif
+ 	const ui_layout_t *L = &ui_layout;
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -3333,6 +3333,59 @@
+ #endif
+ 
+ #if CONFIG_UI_KAWAII && CONFIG_UI_COLOR && CONFIG_UI_BUBBLES
++// A working setting and a navigable menu can still hide undersized cards or text.
++static void bubble_menu_checks(const char *size, unsigned style, color_t box)
++{
++	char err[240] = "", issues[1][160] = {{0}};
++	const ui_list_t menu = {0};
++	color_t paper = gfx_get_pixel(0, 56), selected = gfx_get_pixel(9, 78);
++	bool cards = selected != box;
++	for (int row = 1; row < 4; row++) {
++		int y = 56 + row * 49;
++		cards = cards && gfx_get_pixel(20, y) == box && gfx_get_pixel(20, y + 44) == box &&
++			gfx_get_pixel(3, y) == paper && gfx_get_pixel(20, y - 2) == paper;
++	}
++	if (!cards || ui_list_rows(&menu) != 4 || sim_text_height("1  CONTACTS") < 20 ||
++	    !sim_run("expect:shows=DMR", err, sizeof err)) {
++		printf("FAIL large Bubble menu [%s] style %u: cards=%d rows=%d text height=%d\n",
++		       size, style, cards, ui_list_rows(&menu), sim_text_height("1  CONTACTS"));
++		fails++;
++	}
++	if (!sim_run("down down down down down down expect:focus=Settings", err, sizeof err) ||
++	    gfx_get_pixel(9, 225) != selected || gfx_get_pixel(9, 78) != box ||
++	    !sim_run("ok expect:screen=settings shot:settings", err, sizeof err) ||
++	    gfx_get_pixel(20, 105) != box || sim_layout_issues(issues, 1) ||
++	    !sim_run("2 down down down down down down down down expect:focus=Visual_style shot:style", err, sizeof err) ||
++	    (style == UI_STYLE_BUBBLE_SKY && !sim_run("expect:shows=Bubble_Light_Blue", err, sizeof err)) ||
++	    sim_layout_issues(issues, 1) || !sim_run("back back expect:screen=hub", err, sizeof err)) {
++		printf("FAIL Bubble menu navigation [%s] style %u: %s %s\n", size, style, err, issues[0]);
++		fails++;
++	}
++}
++
++static void bubble_theme_checks(const char *size)
++{
++	char err[240] = "", issues[1][160] = {{0}};
++	static const unsigned themes[] = { UI_THEME_HIGH_CONTRAST, UI_THEME_NIGHT, UI_THEME_NIGHT_GREEN, UI_THEME_BLACK_ORANGE };
++	for (unsigned i = 0; i < sizeof themes / sizeof themes[0]; i++) {
++		sim_reset(sim_geom_find(size), SIM_MAP_K);
++		ui_svc_setting_set(UI_SET_CLASSIC_STYLE, UI_STYLE_BUBBLE_NAVY);
++		ui_svc_setting_set(UI_SET_THEME, themes[i]);
++		char cmd[112];
++		snprintf(cmd, sizeof cmd, "reboot wait:300 ok expect:screen=hub shot:theme-%u", themes[i]);
++		if (!sim_run(cmd, err, sizeof err) || ui_theme_get() != themes[i] ||
++		    gfx_get_pixel(9, 78) != ui_col.focus || gfx_get_pixel(20, 105) != ui_col.line ||
++		    gfx_get_pixel(20, 103) != ui_col.bg || sim_layout_issues(issues, 1) ||
++		    (themes[i] == UI_THEME_BLACK_ORANGE &&
++		     !sim_run("7 2 down down expect:shows=Black/orange shot:theme-setting back back", err, sizeof err)) ||
++		    !sim_run("back theme:light ok expect:screen=hub", err, sizeof err) ||
++		    gfx_get_pixel(20, 105) != RGB565(27, 42, 92)) {
++			printf("FAIL themed Bubble menu [%s] theme %u: %s %s\n", size, themes[i], err, issues[0]);
++			fails++;
++		}
++	}
++}
++
+ static void bubble_checks(void)
+ {
+ 	static const char *const sizes[] = { "240x320", "240x320i10x5" };
+@@ -3373,6 +3426,8 @@
+ 		fails++;
+ 	}
+ 	for (unsigned g = 0; g < sizeof sizes / sizeof sizes[0]; g++) {
++		sim_set_shot_dir(shots, sizes[g]);
++		bubble_theme_checks(sizes[g]);
+ 		color_t seen[sizeof styles / sizeof styles[0]] = { 0 };
+ 		for (unsigned index = 0; index < sizeof styles / sizeof styles[0]; index++) {
+ 			unsigned style = styles[index];
+@@ -3393,6 +3448,8 @@
+ 					printf("FAIL Bubble layout %s [%s] style %u: %s\n", steps[i].name, sizes[g], style, issues[0]);
+ 					fails++;
+ 				}
++				if (!strcmp(steps[i].name, "menu"))
++					bubble_menu_checks(sizes[g], style, seen[index]);
+ 				if (i == 0) {
+ 					color_t fill = gfx_get_pixel(16, 44), ink = gfx_get_pixel(0, 38);
+ 					if (ui_svc_setting_get(UI_SET_CLASSIC_STYLE) != (int32_t)style || fill == ink ||
+diff --git a/docs/spec/ui.md b/docs/spec/ui.md
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -16,6 +16,12 @@
+ | 7, 8 | Host simulator and tests, decisions and open points |
+ 
+ ## 1. Layout
++
++Bubble menus on the 240×320 display show up to four 45-pixel cards with 4-pixel gaps.
++The list renderer and navigation use the same row count with either font set. Long
++label/value pairs can use two lines. High contrast, night and Black/orange retain
++their colors and the card layout. Text pages and lists with a search header keep
++their own layout.
+ 
+ With Bubble styles, saved channels that need additional Home fields use the standard place,
+ talk, chip and activity rows inside rounded cards. Large text uses its existing two rows.
+diff --git a/docs/user/06-home-screen.md b/docs/user/06-home-screen.md
+--- a/docs/user/06-home-screen.md
++++ b/docs/user/06-home-screen.md
+@@ -7,6 +7,11 @@
+ 
+ <img src="../ux/screens/160x120i5/home_dmr.png" width="200" alt="Home on a DMR channel">
+ <img src="../ux/screens/160x120i5/home_fm.png" width="200" alt="Home on an FM channel">
++
++Press **OK** from Home to open the menu. A Bubble style shows up to four large
++entries at a time. Use **Up** and **Down** to scroll. For the colors of the selected
++style, choose **Dark** or **Light** under **Settings > Display > Theme**. The other
++themes keep their own colors on the large entries.
+ 
+ Select a Bubble style under **Settings > Display > Visual style** to use it in the VFO and on
+ saved channels. The channel number appears next to the zone on the main card.

@@ -1,0 +1,1180 @@
+diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
+index 6cd4d52..e4a484c 100644
+--- a/boards/dm32/radio_dm32.c
++++ b/boards/dm32/radio_dm32.c
+@@ -129,2 +129,5 @@ static uint32_t tx_hz;		// TX frequency: the FM tone deviation, the LNA band bet
+ static bool tx_wide;
++#if CONFIG_DTMF && CONFIG_APRS_AFSK
++static bool tx_dcs;
++#endif
+ static volatile bool dmr_keyed;		// DMR transmission on: the burst sequence may key the PA
+@@ -914,2 +917,5 @@ static bool tx(uint32_t hz, radio_bw_t bw, uint8_t power, const subtone_t *tone)
+ 		tx_wide = bw == RADIO_BW_25K;
++#if CONFIG_DTMF && CONFIG_APRS_AFSK
++		tx_dcs = tone != NULL && (tone->type == TONE_DCS || tone->type == TONE_DCS_INV);
++#endif
+ 		hrc7000_set_subtone(&modem, true, c7_tone(tone != NULL ? tone->type : TONE_NONE),
+@@ -1038,3 +1044,3 @@ static bool tx_tone_key(bool down)
+ #if CONFIG_DTMF
+-// DTMF (radio-features.md 3.7): the same sender with the digit's two tones at the tone deviation
++// On DCS channels use the prompt FIFO so the hardware tone pair cannot change the DCS deviation.
+ static bool tx_dtmf(char digit)
+@@ -1047,2 +1053,6 @@ static bool tx_dtmf(char digit)
+ 		return false;
++#if CONFIG_APRS_AFSK
++	if (tx_dcs)
++		return hrc_afsk_dtmf(low, high, tx_wide);
++#endif
+ 	if (digit != 0 && !dtmf_mic_muted) {
+diff --git a/core/aprs/afsk.c b/core/aprs/afsk.c
+index db0c5bc..2d40601 100644
+--- a/core/aprs/afsk.c
++++ b/core/aprs/afsk.c
+@@ -29,6 +29,17 @@ static uint32_t phase_inc(uint32_t hz, uint32_t rate)
+ 	return (uint32_t)(((uint64_t)hz << 32) / rate);
+ }
+ 
++void afsk_pcm_pair(uint32_t phase[2], const uint32_t step[2], const int16_t gain[2],
++		   int16_t *out, size_t count)
++{
++	for (size_t i = 0; i < count; i++) {
++		int32_t sample = (int32_t)gain[0] * sine[phase[0] >> 24] + (int32_t)gain[1] * sine[phase[1] >> 24];
++		out[i] = (int16_t)(sample / 32767);
++		phase[0] += step[0];
++		phase[1] += step[1];
++	}
++}
++
+ void afsk_mod_init(afsk_mod_t *m, uint32_t rate)
+ {
+ 	memset(m, 0, sizeof(*m));
+diff --git a/core/aprs/afsk.h b/core/aprs/afsk.h
+index 1de92ec..7b510cd 100644
+--- a/core/aprs/afsk.h
++++ b/core/aprs/afsk.h
+@@ -31,6 +31,8 @@ typedef struct {
+ 	uint16_t mark_q12;	// the mark tone's amplitude over the space tone's, Q12 (0: the same)
+ } afsk_mod_t;
+ 
++// Two continuous 8 kHz PCM oscillators. The caller bounds the sum of the gains.
++void afsk_pcm_pair(uint32_t phase[2], const uint32_t step[2], const int16_t gain[2], int16_t *out, size_t count);
+ void afsk_mod_init(afsk_mod_t *m, uint32_t rate);
+ // After afsk_mod_init: play the mark tone at q12 / 4096 of the amplitude the space tone gets. A transmitter whose audio
+ // path rises with frequency (pre-emphasis) sends the space tone louder; a board evens them out with this
+diff --git a/core/radio/tones.h b/core/radio/tones.h
+index c30292f..b8c538a 100644
+--- a/core/radio/tones.h
++++ b/core/radio/tones.h
+@@ -15,6 +15,8 @@
+ #define TONES_DCS_COUNT		104
+ #define TONES_PICKER_COUNT	(1 + TONES_CTCSS_COUNT + 2 * TONES_DCS_COUNT)
+ 
++static inline bool tone_is_dcs(const subtone_t *t) { return t->type == TONE_DCS || t->type == TONE_DCS_INV; }
++
+ #if CONFIG_SUBTONE
+ 
+ // Hz x 10, ascending
+@@ -41,4 +43,16 @@ static inline subtone_t tones_step(const subtone_t *t, int dir) { (void)t; (void
+ 
+ #endif
+ 
++// Step through Off and only the chosen family.
++static inline subtone_t tones_step_list(const subtone_t *t, int dir, bool dcs)
++{
++	if (t->type == TONE_NONE || tone_is_dcs(t) != dcs) {
++		unsigned first = dcs ? 1 + TONES_CTCSS_COUNT : 1;
++		unsigned last = dcs ? TONES_PICKER_COUNT - 1 : TONES_CTCSS_COUNT;
++		return tones_picker((uint16_t)(dir > 0 ? first : last));
++	}
++	subtone_t next = tones_step(t, dir);
++	return next.type != TONE_NONE && tone_is_dcs(&next) == dcs ? next : (subtone_t){ TONE_NONE, 0 };
++}
++
+ #endif
+diff --git a/core/ui/custom_ui.inc b/core/ui/custom_ui.inc
+index 8b658c8..8ba0814 100644
+--- a/core/ui/custom_ui.inc
++++ b/core/ui/custom_ui.inc
+@@ -1306,7 +1306,9 @@ static __attribute__((noinline)) bool cu_quick(const radio_view_t *v, const ui_s
+ 		sb_str(&b, label + 1);
+ 		cu_upper(up, sizeof up, name);
+ 		cu_text(L->tiny, x + tw / 2, y + 16, up, fg, CU_CENTER, tw - 8);
+-		if (edit) {
++		// The large Bubble faces lack '<'. Use the center row for the tone itself.
++		bool tone_edit = edit && ui_quick_kind(i, v) == QT_TONE;
++		if (edit && !tone_edit) {
+ 			sb_init(&b, shown, sizeof shown);
+ 			sb_chr(&b, '<');
+ 			sb_str(&b, value);
+@@ -1316,7 +1318,13 @@ static __attribute__((noinline)) bool cu_quick(const radio_view_t *v, const ui_s
+ 		}
+ 		char vup[16];
+ 		cu_upper(vup, sizeof vup, shown);
+-		cu_text_px(40, x + tw / 2, y + th - th * 2 / 5, vup, fg, CU_CENTER, tw - 2);
++		if (tone_edit) {
++			cu_text_px(25, x + tw / 2, y + th / 2, vup, fg, CU_CENTER, tw - 6);
++			cu_upper(up, sizeof up, quick_tone_target(s));
++			cu_text(L->tiny, x + tw / 2, y + th - 12, up, fg, CU_CENTER, tw - 8);
++		} else {
++			cu_text_px(40, x + tw / 2, y + th - th * 2 / 5, vup, fg, CU_CENTER, tw - 2);
++		}
+ 	}
+ 	const char *hint = quick_split_hint(v, s, label, sizeof label);
+ #if CONFIG_MONITOR_SCAN || CONFIG_CW
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 9a96aff..c334b58 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -548,9 +548,9 @@ msgid "Bandwidth 12.5 kHz"
+ msgstr "Ancho de banda 12.5 kHz"
+ 
+ #: core/ui/ui_app.c
+-msgctxt "QUICK_TOAST_TONE_KEYS"
+-msgid "Up/Dn tone  # TX/RX"
+-msgstr "Arr/Ab tono  # TX/RX"
++msgctxt "QUICK_TOAST_TONE_LIST_KEYS"
++msgid "P1 CTCSS/DCS  # TX/RX"
++msgstr "P1 CTCSS/DCS  # TX/RX"
+ 
+ #: core/ui/ui_app.c core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "DENY_WHY_RX_ONLY"
+@@ -2753,14 +2753,24 @@ msgid "Bandwidth"
+ msgstr "Ancho banda"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_RX_TONE"
+-msgid "RX CTCSS/DCS"
+-msgstr "CTCSS/DCS RX"
++msgctxt "CHAN_LABEL_RX_CTCSS"
++msgid "RX CTCSS"
++msgstr "RX CTCSS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_RX_DCS"
++msgid "RX DCS"
++msgstr "RX DCS"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_TX_TONE"
+-msgid "TX CTCSS/DCS"
+-msgstr "CTCSS/DCS TX"
++msgctxt "CHAN_LABEL_TX_CTCSS"
++msgid "TX CTCSS"
++msgstr "TX CTCSS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_TX_DCS"
++msgid "TX DCS"
++msgstr "TX DCS"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_LABEL_LOW_DEVIATION"
+@@ -4447,6 +4457,11 @@ msgctxt "MSCAN_PAUSE"
+ msgid "Pause"
+ msgstr "Pausar"
+ 
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_RX_TONE"
++msgid "RX CTCSS/DCS"
++msgstr "CTCSS/DCS RX"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MSCAN_COPY_DELTA"
+ msgid "Delta"
+@@ -7417,6 +7432,11 @@ msgctxt "HOTSPOT_EMPTY_NO_CALLS"
+ msgid "No calls yet"
+ msgstr "Sin llamadas aún"
+ 
++#: core/ui/ui_screens.c
++msgctxt "QUICK_LABEL_TONE_BOTH"
++msgid "Both"
++msgstr "Ambos"
++
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_LABEL_POWER"
+ msgid "{Power|Pwr}"
+@@ -7507,16 +7527,6 @@ msgctxt "QUICK_NXDN_RATE"
+ msgid "NXDN rate"
+ msgstr ""
+ 
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_TX"
+-msgid "Tone TX"
+-msgstr "Tono TX"
+-
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_RX"
+-msgid "Tone RX"
+-msgstr "Tono RX"
+-
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_VALUE_KEY_NEW"
+ msgid "{ new: *| *}"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index aebb713..9feebad 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -548,9 +548,9 @@ msgid "Bandwidth 12.5 kHz"
+ msgstr "Bande 12,5 kHz"
+ 
+ #: core/ui/ui_app.c
+-msgctxt "QUICK_TOAST_TONE_KEYS"
+-msgid "Up/Dn tone  # TX/RX"
+-msgstr "Haut/Bas ton  # TX/RX"
++msgctxt "QUICK_TOAST_TONE_LIST_KEYS"
++msgid "P1 CTCSS/DCS  # TX/RX"
++msgstr "P1 CTCSS/DCS  # TX/RX"
+ 
+ #: core/ui/ui_app.c core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "DENY_WHY_RX_ONLY"
+@@ -2753,14 +2753,24 @@ msgid "Bandwidth"
+ msgstr "Bande passante"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_RX_TONE"
+-msgid "RX CTCSS/DCS"
+-msgstr "CTCSS/DCS RX"
++msgctxt "CHAN_LABEL_RX_CTCSS"
++msgid "RX CTCSS"
++msgstr "RX CTCSS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_RX_DCS"
++msgid "RX DCS"
++msgstr "RX DCS"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_TX_TONE"
+-msgid "TX CTCSS/DCS"
+-msgstr "CTCSS/DCS TX"
++msgctxt "CHAN_LABEL_TX_CTCSS"
++msgid "TX CTCSS"
++msgstr "TX CTCSS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_TX_DCS"
++msgid "TX DCS"
++msgstr "TX DCS"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_LABEL_LOW_DEVIATION"
+@@ -4447,6 +4457,11 @@ msgctxt "MSCAN_PAUSE"
+ msgid "Pause"
+ msgstr "Pause"
+ 
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_RX_TONE"
++msgid "RX CTCSS/DCS"
++msgstr "CTCSS/DCS RX"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MSCAN_COPY_DELTA"
+ msgid "Delta"
+@@ -7417,6 +7432,11 @@ msgctxt "HOTSPOT_EMPTY_NO_CALLS"
+ msgid "No calls yet"
+ msgstr "Aucun appel"
+ 
++#: core/ui/ui_screens.c
++msgctxt "QUICK_LABEL_TONE_BOTH"
++msgid "Both"
++msgstr "Les deux"
++
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_LABEL_POWER"
+ msgid "{Power|Pwr}"
+@@ -7507,16 +7527,6 @@ msgctxt "QUICK_NXDN_RATE"
+ msgid "NXDN rate"
+ msgstr ""
+ 
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_TX"
+-msgid "Tone TX"
+-msgstr "Tonalité TX"
+-
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_RX"
+-msgid "Tone RX"
+-msgstr "Tonalité RX"
+-
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_VALUE_KEY_NEW"
+ msgid "{ new: *| *}"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 225293a..8eb41b0 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -548,9 +548,9 @@ msgid "Bandwidth 12.5 kHz"
+ msgstr "Banda 12.5 kHz"
+ 
+ #: core/ui/ui_app.c
+-msgctxt "QUICK_TOAST_TONE_KEYS"
+-msgid "Up/Dn tone  # TX/RX"
+-msgstr "Su/Giù tono  # TX/RX"
++msgctxt "QUICK_TOAST_TONE_LIST_KEYS"
++msgid "P1 CTCSS/DCS  # TX/RX"
++msgstr "P1 CTCSS/DCS  # TX/RX"
+ 
+ #: core/ui/ui_app.c core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "DENY_WHY_RX_ONLY"
+@@ -2753,14 +2753,24 @@ msgid "Bandwidth"
+ msgstr "Banda"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_RX_TONE"
+-msgid "RX CTCSS/DCS"
+-msgstr "CTCSS/DCS RX"
++msgctxt "CHAN_LABEL_RX_CTCSS"
++msgid "RX CTCSS"
++msgstr "RX CTCSS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_RX_DCS"
++msgid "RX DCS"
++msgstr "RX DCS"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_TX_TONE"
+-msgid "TX CTCSS/DCS"
+-msgstr "CTCSS/DCS TX"
++msgctxt "CHAN_LABEL_TX_CTCSS"
++msgid "TX CTCSS"
++msgstr "TX CTCSS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_TX_DCS"
++msgid "TX DCS"
++msgstr "TX DCS"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_LABEL_LOW_DEVIATION"
+@@ -4447,6 +4457,11 @@ msgctxt "MSCAN_PAUSE"
+ msgid "Pause"
+ msgstr "Pausa"
+ 
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_RX_TONE"
++msgid "RX CTCSS/DCS"
++msgstr "CTCSS/DCS RX"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MSCAN_COPY_DELTA"
+ msgid "Delta"
+@@ -7417,6 +7432,11 @@ msgctxt "HOTSPOT_EMPTY_NO_CALLS"
+ msgid "No calls yet"
+ msgstr "Ancora nessuna chiamata"
+ 
++#: core/ui/ui_screens.c
++msgctxt "QUICK_LABEL_TONE_BOTH"
++msgid "Both"
++msgstr "Entrambi"
++
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_LABEL_POWER"
+ msgid "{Power|Pwr}"
+@@ -7507,16 +7527,6 @@ msgctxt "QUICK_NXDN_RATE"
+ msgid "NXDN rate"
+ msgstr ""
+ 
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_TX"
+-msgid "Tone TX"
+-msgstr "Tono TX"
+-
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_RX"
+-msgid "Tone RX"
+-msgstr "Tono RX"
+-
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_VALUE_KEY_NEW"
+ msgid "{ new: *| *}"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index df583ff..b64b0b4 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -550,9 +550,9 @@ msgid "Bandwidth 12.5 kHz"
+ msgstr "带宽 12.5 kHz"
+ 
+ #: core/ui/ui_app.c
+-msgctxt "QUICK_TOAST_TONE_KEYS"
+-msgid "Up/Dn tone  # TX/RX"
+-msgstr "上下键选亚音  # 收发"
++msgctxt "QUICK_TOAST_TONE_LIST_KEYS"
++msgid "P1 CTCSS/DCS  # TX/RX"
++msgstr "P1 CTCSS/DCS  # TX/RX"
+ 
+ #: core/ui/ui_app.c core/ui/ui_menus.c core/ui/ui_screens.c
+ msgctxt "DENY_WHY_RX_ONLY"
+@@ -2755,14 +2755,24 @@ msgid "Bandwidth"
+ msgstr "带宽"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_RX_TONE"
+-msgid "RX CTCSS/DCS"
+-msgstr "接收亚音"
++msgctxt "CHAN_LABEL_RX_CTCSS"
++msgid "RX CTCSS"
++msgstr "RX CTCSS"
+ 
+ #: core/ui/ui_menus.c
+-msgctxt "CHAN_LABEL_TX_TONE"
+-msgid "TX CTCSS/DCS"
+-msgstr "发射亚音"
++msgctxt "CHAN_LABEL_RX_DCS"
++msgid "RX DCS"
++msgstr "RX DCS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_TX_CTCSS"
++msgid "TX CTCSS"
++msgstr "TX CTCSS"
++
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_TX_DCS"
++msgid "TX DCS"
++msgstr "TX DCS"
+ 
+ #: core/ui/ui_menus.c
+ msgctxt "CHAN_LABEL_LOW_DEVIATION"
+@@ -4449,6 +4459,11 @@ msgctxt "MSCAN_PAUSE"
+ msgid "Pause"
+ msgstr "暂停"
+ 
++#: core/ui/ui_menus.c
++msgctxt "CHAN_LABEL_RX_TONE"
++msgid "RX CTCSS/DCS"
++msgstr "接收亚音"
++
+ #: core/ui/ui_menus.c
+ msgctxt "MSCAN_COPY_DELTA"
+ msgid "Delta"
+@@ -7419,6 +7434,11 @@ msgctxt "HOTSPOT_EMPTY_NO_CALLS"
+ msgid "No calls yet"
+ msgstr "暂无通话"
+ 
++#: core/ui/ui_screens.c
++msgctxt "QUICK_LABEL_TONE_BOTH"
++msgid "Both"
++msgstr "两者"
++
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_LABEL_POWER"
+ msgid "{Power|Pwr}"
+@@ -7509,16 +7529,6 @@ msgctxt "QUICK_NXDN_RATE"
+ msgid "NXDN rate"
+ msgstr ""
+ 
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_TX"
+-msgid "Tone TX"
+-msgstr "发射亚音"
+-
+-#: core/ui/ui_screens.c
+-msgctxt "QUICK_LABEL_TONE_RX"
+-msgid "Tone RX"
+-msgstr "接收亚音"
+-
+ #: core/ui/ui_screens.c
+ msgctxt "QUICK_VALUE_KEY_NEW"
+ msgid "{ new: *| *}"
+diff --git a/core/ui/ui_app.c b/core/ui/ui_app.c
+index 153238a..34af996 100644
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -2096,7 +2096,7 @@ static void quick_change(uint8_t kind, int8_t dir)
+ 			radio_req_squelch(dir);
+ 		break;
+ 	case QT_TONE:
+-		ui_st.tone_edit = tones_step(&ui_st.tone_edit, dir);
++		ui_st.tone_edit = tones_step_list(&ui_st.tone_edit, dir, ui_st.tone_dcs);
+ 		radio_req_tone(ui_st.tone_target, ui_st.tone_edit);
+ 		break;
+ #if CONFIG_AIR_AES
+@@ -2263,7 +2263,8 @@ static void quick_activate(int tile)
+ 			view->ch.tx_tone.type == TONE_NONE ? RADIO_TONE_RX : RADIO_TONE_TX;
+ 		ui_st.tone_edit = ui_st.tone_target == RADIO_TONE_RX ? view->ch.rx_tone : view->ch.tx_tone;
+ 		ui_st.quick_edit = true;
+-		ui_toast(TR(QUICK_TOAST_TONE_KEYS, "Up/Dn tone  # TX/RX"));
++		ui_st.tone_dcs = tone_is_dcs(&ui_st.tone_edit);
++		ui_toast(TR(QUICK_TOAST_TONE_LIST_KEYS, "P1 CTCSS/DCS  # TX/RX"));
+ 		break;
+ 	}
+ 	case QT_TO_VFO:
+@@ -2501,6 +2502,13 @@ bool ui_quick_key(const input_event_t *ev)
+ 	bool press = ev->gesture == GESTURE_PRESS;
+ 	int d = digit_of(ev);
+ 	uint8_t kind = ui_quick_kind(ui_st.quick_focus, view);
++	if (ui_st.quick_edit && kind == QT_TONE && (ev->action == ACT_NAV_LEFT || ev->action == ACT_USER_1)) {
++		if (press) {
++			ui_st.tone_dcs = !ui_st.tone_dcs;
++			dirty = true;
++		}
++		return true;
++	}
+ 	if (is_nav(ev)) {
+ 		for (int i = steps(ev); i > 0; i--) {
+ 			if (ui_st.quick_edit)
+@@ -2583,6 +2591,9 @@ bool ui_quick_key(const input_event_t *ev)
+ 			ui_st.tone_target = ui_st.tone_target == RADIO_TONE_BOTH ? RADIO_TONE_TX :
+ 				ui_st.tone_target == RADIO_TONE_TX ? RADIO_TONE_RX : RADIO_TONE_BOTH;
+ 			ui_st.tone_edit = ui_st.tone_target == RADIO_TONE_RX ? view->ch.rx_tone : view->ch.tx_tone;
++			if (ui_st.tone_edit.type != TONE_NONE)
++				ui_st.tone_dcs = tone_is_dcs(&ui_st.tone_edit);
++			dirty = true;
+ 			ui_toast(ui_st.tone_target == RADIO_TONE_BOTH ?
+ 				TR(QUICK_TOAST_TONE_RX_AND_TX, "Tone for RX and TX") :
+ 				ui_st.tone_target == RADIO_TONE_TX ? TR(QUICK_TOAST_TONE_TX_ONLY, "Tone for TX only") :
+diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
+index c7e3bc2..0a0b468 100644
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -3056,13 +3056,30 @@ static const ui_scr_def_t chlist_screen = {
+ // Without CONFIG_CHANNEL_EDIT the rows are read only and OK goes to the channel
+ 
+ enum { CE_NAME, CE_NUMBER, CE_MODE, CE_CODE, CE_RATE, CE_DEST, CE_ROOM, CE_TRUNK, CE_URCALL, CE_RPT1, CE_RPT2,
+-       CE_RX, CE_TX, CE_POWER, CE_RX_ONLY, CE_BW, CE_RX_TONE, CE_TX_TONE, CE_VOX,
++       CE_RX, CE_TX, CE_POWER, CE_RX_ONLY, CE_BW, CE_RX_TONE, CE_RX_DCS, CE_TX_TONE, CE_TX_DCS, CE_VOX,
+        CE_LOW_DEV, CE_BURST,
+        CE_ANI, CE_ANI_SEND, CE_ANI_ID, CE_ANI_DECODE,	// an FM channel's signaling ID (MDC-1200): its type, when it is sent, the ID, decode
+        CE_CC, CE_TS, CE_CONTACT, CE_LIST, CE_ID, CE_DMO, CE_CRC_DIAG, CE_BEEP, CE_ALIAS1, CE_ALIAS2, CE_TOT, CE_SCAN, CE_ECO,
+        CE_DMR_PRIVACY, CE_DMR_KEY, CE_AES, CE_NXDN_SCRAMBLER,
+        CE_ZONES, CE_GO, CE_SHARE, CE_SAVE, CE_SAVE_NEW, CE_COUNT, CE_NONE = 0xFF };
+ 
++static bool ced_tone_row(uint8_t row)
++{
++	return row >= CE_RX_TONE && row <= CE_TX_DCS;
++}
++
++static bool ced_dcs_row(uint8_t row)
++{
++	return row == CE_RX_DCS || row == CE_TX_DCS;
++}
++
++// Both rows for a direction share one field. Only show a change on a row whose displayed value changed.
++static const subtone_t *ced_row_tone(uint8_t row, const subtone_t *t)
++{
++	static const subtone_t off = { TONE_NONE, 0 };
++	return tone_is_dcs(t) == ced_dcs_row(row) ? t : &off;
++}
++
+ static channel_t ced_ch;		// what the screen shows (the working copy when editing)
+ static uint16_t ced_num;		// its number, 0 = no such channel
+ #if CONFIG_CHANNEL_EDIT
+@@ -3176,7 +3193,8 @@ static bool tone_same(const subtone_t *a, const subtone_t *b)
+ static const struct { uint8_t off, len, bit; } ced_fields[CE_ZONES] = {
+ 	[CE_NAME] = CE_FIELD(name), [CE_MODE] = CE_FIELD(mode), [CE_RX] = CE_FIELD(rx_hz), [CE_TX] = CE_FIELD(tx_hz),
+ 	[CE_POWER] = CE_FIELD(power), [CE_RX_ONLY] = CE_FIELD(rx_only), [CE_BW] = CE_FIELD(bw),
+-	[CE_RX_TONE] = CE_FIELD(rx_tone), [CE_TX_TONE] = CE_FIELD(tx_tone), [CE_VOX] = CE_FIELD(vox),
++	[CE_RX_TONE] = CE_FIELD(rx_tone), [CE_RX_DCS] = CE_FIELD(rx_tone),
++	[CE_TX_TONE] = CE_FIELD(tx_tone), [CE_TX_DCS] = CE_FIELD(tx_tone), [CE_VOX] = CE_FIELD(vox),
+ 	[CE_BURST] = CE_FIELD(tone_burst),
+ 	[CE_ANI] = CE_FIELD(ani_type), [CE_ANI_ID] = CE_FIELD(ani_id),
+ 	[CE_ANI_SEND] = { offsetof(channel_t, ani_opts), 1, CODEPLUG_ANI_PRE | CODEPLUG_ANI_POST },
+@@ -3259,8 +3277,8 @@ static bool ced_changed(uint8_t r)
+ 		return true;
+ 	if (r == CE_NAME)
+ 		return strcmp((const char *)a, (const char *)b) != 0;	// the bytes past the end may differ
+-	if (r == CE_RX_TONE || r == CE_TX_TONE)
+-		return !tone_same((const subtone_t *)a, (const subtone_t *)b);
++	if (ced_tone_row(r))
++		return !tone_same(ced_row_tone(r, (const subtone_t *)a), ced_row_tone(r, (const subtone_t *)b));
+ 	if (ced_fields[r].bit != 0)
+ 		return ((*a ^ *b) & ced_fields[r].bit) != 0;
+ 	return memcmp(a, b, ced_fields[r].len) != 0;
+@@ -3691,9 +3709,9 @@ static void ced_build(void)
+ 		if (r == CE_CRC_DIAG && (!CONFIG_DMR_CRC_DIAG || !dmr || ced_ch.kind != CODEPLUG_KIND_NONE ||
+ 					 !board.dmr || !board.dmr->rx_crc_rejected))
+ 			continue;
+-		bool fm_only = r == CE_BW || r == CE_RX_TONE || r == CE_TX_TONE || r == CE_VOX || r == CE_BURST;
++		bool tone = ced_tone_row(r);
++		bool fm_only = r == CE_BW || tone || r == CE_VOX || r == CE_BURST;
+ 		bool dmr_only = r >= CE_CC && r <= CE_ALIAS2;
+-		bool tone = r == CE_RX_TONE || r == CE_TX_TONE;
+ 		// P25, NXDN and YSF: no sub-audio tones or width; of the digital rows the talk target and unit ID, P25's
+ 		// talkaround; the NAC, RAN or DG-ID, NXDN's rate, YSF's data type and destination
+ 		// M17: its CAN and destination. D-STAR: callsign routing on the channel being edited.
+@@ -3704,7 +3722,7 @@ static void ced_build(void)
+ 				       ((r == CE_LOW_DEV || r == CE_ROOM) && ysf && !into) || (r == CE_DEST && (ysf || m17) && !into) || (r == CE_TRUNK && nxdn && !into));
+ 		if (r == CE_CODE || r == CE_RATE || r == CE_LOW_DEV || r == CE_DEST || r == CE_ROOM || r == CE_TRUNK ? !air_row : air && (fm_only || (dmr_only && !air_row)))
+ 			continue;
+-		if (nfm && (r == CE_TX_TONE || r == CE_VOX || r == CE_BURST || r == CE_TX ||
++		if (nfm && (r == CE_TX_TONE || r == CE_TX_DCS || r == CE_VOX || r == CE_BURST || r == CE_TX ||
+ 			    r == CE_RX_ONLY || r == CE_POWER || r == CE_TOT))
+ 			continue;
+ 		if (dpmr && r == CE_BW)
+@@ -3938,7 +3956,8 @@ static void chinfo_item(uint16_t i, ui_item_t *it)
+ 		TRX(CHAN_LABEL_URCALL, "URCALL"), TRX(CHAN_LABEL_RPT1, "RPT1"), TRX(CHAN_LABEL_RPT2, "RPT2"),
+ 		TRX(CHAN_LABEL_RX, "RX"), TRX(CHAN_LABEL_TX, "TX"), TRN(LABEL_POWER, "Power"),
+ 		TRN(WORD_RX_ONLY, "RX only"), TRN(CHAN_LABEL_BANDWIDTH, "Bandwidth"),
+-		TRN(CHAN_LABEL_RX_TONE, "RX CTCSS/DCS"), TRN(CHAN_LABEL_TX_TONE, "TX CTCSS/DCS"), TRX(WORD_VOX, "VOX"),
++		TRN(CHAN_LABEL_RX_CTCSS, "RX CTCSS"), TRN(CHAN_LABEL_RX_DCS, "RX DCS"),
++		TRN(CHAN_LABEL_TX_CTCSS, "TX CTCSS"), TRN(CHAN_LABEL_TX_DCS, "TX DCS"), TRX(WORD_VOX, "VOX"),
+ 		TRN(CHAN_LABEL_LOW_DEVIATION, "Low deviation"), TRN(WORD_TONE_BURST, "Tone burst"),
+ 		TRN(CHAN_LABEL_ID_TYPE, "ID type"), TRN(CHAN_LABEL_SEND_ID, "Send ID"), TRN(CHAN_LABEL_OWN_ID, "Own ID"),
+ 		TRN(CHAN_LABEL_DECODE_IDS, "Decode IDs"),
+@@ -4150,8 +4169,10 @@ static void chinfo_item(uint16_t i, ui_item_t *it)
+ 		sb_str(&b, ch->bw == RADIO_BW_25K ? "25 kHz" : "12.5 kHz");
+ 		break;
+ 	case CE_RX_TONE:
+-	case CE_TX_TONE: {
+-		const subtone_t *t = r == CE_RX_TONE ? &ch->rx_tone : &ch->tx_tone;
++	case CE_RX_DCS:
++	case CE_TX_TONE:
++	case CE_TX_DCS: {
++		const subtone_t *t = (r == CE_RX_TONE || r == CE_RX_DCS) ? &ch->rx_tone : &ch->tx_tone;
+ #if CONFIG_CHANNEL_EDIT
+ 		if (editing) {
+ 			static subtone_t typed;	// static: the UI task's stack has 8 bytes to spare
+@@ -4160,13 +4181,13 @@ static void chinfo_item(uint16_t i, ui_item_t *it)
+ 				t = &typed;
+ 				if (typed.type == TONE_DCS) {	// the digits as typed: "D02"
+ 					sb_chr(&b, 'D');
+-					sb_str(&b, ced_digits + 1);
++					sb_str(&b, ced_digits);
+ 					break;
+ 				}
+ 			}
+ 		}
+ #endif
+-		sb_tone(&b, t);
++		sb_tone(&b, ced_row_tone(r, t));
+ 		break;
+ 	}
+ 	case CE_VOX:
+@@ -4418,14 +4439,14 @@ static void ced_save(bool as_new)
+ }
+ 
+ // The tone typed so far. CTCSS in Hz with the last digit the tenths ("885" 88.5); under 60 Hz it reads as whole Hz
+-// ("67" 67.0, "100" 100.0). A leading 0 types a DCS code ("023" D023N). False: nothing typed
++// ("67" 67.0, "100" 100.0). The DCS rows take three octal digits ("023" D023N). False: nothing typed
+ static bool ced_typed_tone(subtone_t *t)
+ {
+ 	if (ced_len == 0)
+ 		return false;
+ 	uint16_t v = 0;
+-	if (ced_digits[0] == '0') {
+-		for (uint8_t i = 1; i < ced_len; i++)
++	if (ced_dcs_row(ced_edit)) {
++		for (uint8_t i = 0; i < ced_len; i++)
+ 			v = (uint16_t)(v * 8u + (uint16_t)(ced_digits[i] - '0'));
+ 		*t = (subtone_t){ TONE_DCS, v };
+ 	} else {
+@@ -4518,11 +4539,13 @@ static void ced_spin(int dir)
+ 		ced_val = ced_val < 0 ? 0 : ced_val > CE_TOT_MAX ? CE_TOT_MAX : ced_val;
+ 		break;
+ 	case CE_RX_TONE:
++	case CE_RX_DCS:
+ 	case CE_TX_TONE:
++	case CE_TX_DCS:
+ 		if (ced_len > 0)
+ 			(void)ced_typed_tone(&ced_tone);	// steps on from what was typed
+ 		ced_len = 0;
+-		ced_tone = tones_step(&ced_tone, dir);
++		ced_tone = tones_step_list(&ced_tone, dir, ced_dcs_row(ced_edit));
+ 		break;
+ 	default:
+ 		break;
+@@ -4569,10 +4592,12 @@ static void ced_digit(char d)
+ 		ced_digits[ced_len] = 0;
+ 		break;
+ 	case CE_RX_TONE:
++	case CE_RX_DCS:
+ 	case CE_TX_TONE:
+-		if (ced_len >= 4)
+-			break;		// 4 digits: "1318", "0754"
+-		if (ced_len > 0 && ced_digits[0] == '0' && d > '7') {
++	case CE_TX_DCS:
++		if (ced_len >= (ced_dcs_row(ced_edit) ? 3 : 4))
++			break;
++		if (ced_dcs_row(ced_edit) && d > '7') {
+ 			ui_toast(TR(CHAN_TOAST_DCS_DIGITS, "DCS codes use digits 0-7"));
+ 			break;
+ 		}
+@@ -4750,7 +4775,9 @@ static void ced_commit(void)
+ 		c->tot_s = (uint16_t)ced_val;
+ 		break;
+ 	case CE_RX_TONE:
++	case CE_RX_DCS:
+ 	case CE_TX_TONE:
++	case CE_TX_DCS:
+ 		if (ced_typed_tone(&ced_tone)) {
+ 			if (ced_tone.type == TONE_DCS ? !tones_standard(&ced_tone) : !tones_valid(&ced_tone)) {
+ 				ui_toast(ced_tone.type == TONE_DCS ? TR(CHAN_TOAST_NOT_DCS_CODE, "Not a DCS code") :
+@@ -4759,7 +4786,12 @@ static void ced_commit(void)
+ 			}
+ 			ced_len = 0;
+ 		}
+-		*(ced_edit == CE_RX_TONE ? &c->rx_tone : &c->tx_tone) = ced_tone;
++		{
++			subtone_t *target = (ced_edit == CE_RX_TONE || ced_edit == CE_RX_DCS) ? &c->rx_tone : &c->tx_tone;
++			// Accepting an inactive row at Off must preserve the other family.
++			if (ced_tone.type != TONE_NONE || tone_is_dcs(target) == ced_dcs_row(ced_edit))
++				*target = ced_tone;
++		}
+ 		break;
+ 	default:
+ 		break;
+@@ -4968,8 +5000,8 @@ static bool chinfo_key(const input_event_t *ev)
+ 		return true;
+ 	}
+ 	if (ev->action == ACT_BACK && ev->gesture == GESTURE_PRESS) {
+-		if ((ced_edit == CE_RX || ced_edit == CE_TX || ced_edit == CE_ID || ced_edit == CE_ROOM || ced_edit == CE_RX_TONE ||
+-		     ced_edit == CE_TX_TONE || ced_edit == CE_ANI_ID || (ced_edit == CE_CODE && ced_is_p25(&ced_ch))) && ced_len > 0) {
++		if ((ced_edit == CE_RX || ced_edit == CE_TX || ced_edit == CE_ID || ced_edit == CE_ROOM || ced_tone_row(ced_edit) ||
++		     ced_edit == CE_ANI_ID || (ced_edit == CE_CODE && ced_is_p25(&ced_ch))) && ced_len > 0) {
+ 			ced_digits[--ced_len] = 0;	// takes the last digit back
+ 			if (ced_edit != CE_CODE && ced_edit != CE_ANI_ID)
+ 				ced_val /= 10;
+@@ -5090,14 +5122,16 @@ static void chinfo_select(uint16_t i, bool hold)
+ 	case CE_RX_ONLY: c->rx_only = !c->rx_only; break;
+ 	case CE_BW: c->bw = c->bw == RADIO_BW_25K ? RADIO_BW_12K5 : RADIO_BW_25K; break;
+ 	case CE_RX_TONE:
++	case CE_RX_DCS:
+ 	case CE_TX_TONE:
++	case CE_TX_DCS:
+ 		if (!CONFIG_SUBTONE) {
+ 			// The spinner would only offer none, and OK would wipe the codeplug's tone
+ 			ui_toast(TR(WHY_TONES_NOT_IN_BUILD, "Tones: not in this build"));
+ 			break;
+ 		}
+ 		ced_edit = r;
+-		ced_tone = r == CE_RX_TONE ? c->rx_tone : c->tx_tone;
++		ced_tone = *ced_row_tone(r, r == CE_RX_TONE || r == CE_RX_DCS ? &c->rx_tone : &c->tx_tone);
+ 		ced_len = 0;
+ 		break;
+ 	case CE_VOX: c->vox = !c->vox; break;
+diff --git a/core/ui/ui_screens.c b/core/ui/ui_screens.c
+index 4e33dc3..3257557 100644
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -14,6 +14,7 @@
+ #include "cjk_font.h"	// CJK_FONT_H: the line height a CJK language needs (CONFIG_LANG_ZH)
+ #include "config.h"
+ #include "radio/radio_am.h"
++#include "radio/tones.h"
+ #include "radio/scan.h"	// SCAN_ZONE
+ #include "codeplug/codeplug_modes.h"	// channel kinds: the mode word
+ #if CONFIG_SPLASH_IMAGE
+@@ -6623,6 +6624,18 @@ static bool feat(uint32_t f)
+ 	return (ui_svc_features() & f) != 0;
+ }
+ 
++static const char *quick_tone_target(const ui_state_t *s)
++{
++	return s->tone_target == RADIO_TONE_TX ? "TX" : s->tone_target == RADIO_TONE_RX ? "RX" :
++		TR(QUICK_LABEL_TONE_BOTH, "Both");
++}
++
++// Portrait tiles have space below the value. Keep the family and direction legible in all languages.
++static bool quick_tone_stacked(void)
++{
++	return gfx_width() >= 200 && gfx_height() >= 300;
++}
++
+ bool ui_quick_tile(int tile, const radio_view_t *v, const ui_state_t *s, char *label, size_t label_len,
+ 	char *value, size_t value_len)
+ {
+@@ -6720,12 +6733,15 @@ bool ui_quick_tile(int tile, const radio_view_t *v, const ui_state_t *s, char *l
+ #endif
+ 		if (!CONFIG_SUBTONE)
+ 			return false;
+-		if (editing && s->tone_target != RADIO_TONE_BOTH) {
++		if (editing) {
+ 			sbuf_t lb;
+ 			sb_init(&lb, label, label_len);
+ 			sb_chr(&lb, (char)('1' + tile));
+-			sb_str(&lb, s->tone_target == RADIO_TONE_TX ? TR(QUICK_LABEL_TONE_TX, "Tone TX") :
+-				TR(QUICK_LABEL_TONE_RX, "Tone RX"));
++			sb_str(&lb, s->tone_dcs ? "DCS" : "CTCSS");
++			if (!quick_tone_stacked()) {
++				sb_chr(&lb, ' ');
++				sb_str(&lb, quick_tone_target(s));
++			}
+ 		}
+ 		if (!editing && (v->temp & (RADIO_TEMP_TX_TONE | RADIO_TEMP_RX_TONE)))
+ 			sb_str(&b, GLYPH_DOT);
+@@ -6733,7 +6749,8 @@ bool ui_quick_tile(int tile, const radio_view_t *v, const ui_state_t *s, char *l
+ 		bool same = v->ch.tx_tone.type == v->ch.rx_tone.type &&
+ 			(v->ch.tx_tone.type == TONE_NONE || v->ch.tx_tone.value == v->ch.rx_tone.value);
+ 		if (editing) {
+-			t = &s->tone_edit;
++			static const subtone_t off = { TONE_NONE, 0 };
++			t = tone_is_dcs(&s->tone_edit) == s->tone_dcs ? &s->tone_edit : &off;
+ 		} else if (!same && v->ch.tx_tone.type != TONE_NONE) {
+ 			sb_chr(&b, 'T');	// TX only, or TX and RX differ: the TX tone, marked
+ 		} else if (!same) {
+@@ -7070,6 +7087,12 @@ static void __attribute__((noinline)) draw_quick_tiles(const radio_view_t *v, co
+ 		gfx_text_fit(tf, value, x1 - x0 - 3, fit, sizeof fit);
+ 		int vx = x0 + (x1 - x0 + 1 - gfx_text_width(tf, fit)) / 2;
+ 		int vy = y0 + 1 + lf->h + (y1 - y0 - 1 - lf->h - tf->h) / 2;
++		if (focus && s->quick_edit && quick_tone_stacked() && ui_quick_kind(i, v) == QT_TONE) {
++			const char *target = quick_tone_target(s);
++			int tx = x0 + (x1 - x0 + 1 - gfx_text_width(lf, target)) / 2;
++			gfx_text(lf, tx, y1 - lf->h - 2, target, fg);
++			vy -= lf->h / 2;
++		}
+ 		gfx_text(tf, vx, vy, fit, fg);
+ 		gfx_clip_off();
+ 	}
+diff --git a/core/ui/ui_screens.h b/core/ui/ui_screens.h
+index 75b71bc..83e285d 100644
+--- a/core/ui/ui_screens.h
++++ b/core/ui/ui_screens.h
+@@ -134,6 +134,7 @@ typedef struct {
+ 	bool quick_edit;		// the focused tile's value editor is open
+ 	uint8_t brightness;		// backlight percent chosen in quick settings
+ 	uint8_t tone_target;		// Tone editor: RADIO_TONE_BOTH, RADIO_TONE_TX or RADIO_TONE_RX
++	bool tone_dcs;			// P1 selects the DCS list without changing the stored tone
+ 	subtone_t tone_edit;		// Tone editor: the value picked (shown at once, before the radio's view catches up)
+ 	uint8_t cc_edit;		// Color code editor: the value picked
+ 	uint32_t air_edit;		// the Quick air tile's value being edited (NAC, RAN, DG-ID or talk group)
+diff --git a/docs/spec/radio-features.md b/docs/spec/radio-features.md
+index 8b8f189..f40bd59 100644
+--- a/docs/spec/radio-features.md
++++ b/docs/spec/radio-features.md
+@@ -485,6 +485,11 @@ again); false when the board can't (not in FM TX). The pairs (`hal/hal_dtmf.h`,
+ | 852 Hz | 7 | 8 | 9 | C |
+ | 941 Hz | \* | 0 | # | D |
+ 
++On DM32 and DM36 with CONFIG_APRS_AFSK enabled, normal and inverted TX DCS use the 8 kHz
++PCM path for the DTMF pair. This keeps the modem's shared subvoice gain at its DCS setting.
++The pair retains phase across buffers. Stopping the digit restores microphone audio.
++Other FM transmit tones use the hardware DTMF sender below.
++
+ | Chip | How | Deviation |
+ |---|---|---|
+ | HR_C7000 | the DTMF sender as for `tx_tone` (`modem-hrc7000.md` 8.3): the low tone's step in FM_TONE1's high half, the high tone's in FM_TONE3's, digit "1" sent; TONE_SEND_CTRL b6 = 0 mutes the microphone | SUBVOICE_COEF b15:8 as for the 1750 Hz burst (`hrc7000_dtmf_dev`) |
+diff --git a/docs/spec/ui.md b/docs/spec/ui.md
+index e57a304..6a1a02b 100644
+--- a/docs/spec/ui.md
++++ b/docs/spec/ui.md
+@@ -212,7 +212,7 @@ instead of OK pressed once per step. The rows shown follow the copy's mode, so a
+ | Kind | OK does | Rows |
+ |---|---|---|
+ | Toggle | the other value, at once | Mode (FM / DMR, with `CONFIG_DMR`; in a listen band it shows what the radio receives, AM or FM, and OK keeps it there with the band's receive-only toast), RX only, Bandwidth (FM), Timeslot (DMR), VOX (FM), Direct mode (DMR), Talk permit beeps (DMR), Talker alias TS1 / TS2 (DMR), Scan, Battery saver |
+-| Spin | opens the spinner: the knob or Up / Down step through the values, shown as they change; digits type where the value is a number; OK keeps, BACK cancels (the quick-tile and Settings-number editor) | Power (the board's levels, then "Radio's"), Color code (0-15), TX time-out (0 = "Radio's", 15-495 s in steps of 15), RX CTCSS/DCS and TX CTCSS/DCS (None, the CTCSS (PL) tones, the DCS codes normal then inverted. Digits type a tone: CTCSS in Hz with the last digit the tenths, "885" 88.5, and a value under 60 Hz read as whole Hz, "67" 67.0; a leading 0 types a DCS code, "023" D023N, digits 8 and 9 refused. OK refuses a CTCSS tone outside 60.0-260.0 Hz and a DCS code not on the standard list; a step of the knob goes on from the typed tone. In a build without `CONFIG_SUBTONE`, such as a small-flash board's, the tone rows only show the stored tone and OK toasts "Tones: not in this build") |
++| Spin | opens the spinner: the knob or Up / Down step through the values, shown as they change; digits type where the value is a number; OK keeps, BACK cancels (the quick-tile and Settings-number editor) | Power (the board's levels, then "Radio's"), Color code (0-15), TX time-out (0 = "Radio's", 15-495 s in steps of 15), RX CTCSS, RX DCS, TX CTCSS and TX DCS. Each direction stores one tone. Each list includes None. Accepting None in an inactive list preserves the other list's tone. CTCSS accepts 60.0 to 260.0 Hz. Enter 885 for 88.5 Hz or 67 for 67.0 Hz. DCS accepts a standard three-digit octal code. Enter 023 for D023N and step up once for D023I. In a build without `CONFIG_SUBTONE`, such as a small-flash board's, the tone rows only show the stored tone and OK toasts "Tones: not in this build") |
+ | Direct entry | opens an editor that takes digits | RX and TX frequency (as VFO entry: MHz digits, then decimals, refused out of band as typed), Own ID (0 = "Radio's", up to 16776415, `CODEPLUG_DMR_ID_MAX`) |
+ | Text | opens Text entry | Name |
+ | Pick | opens the List picker | TX contact, RX group list |
+diff --git a/docs/user/07-channels-zones-vfo.md b/docs/user/07-channels-zones-vfo.md
+index b04af16..54d1496 100644
+--- a/docs/user/07-channels-zones-vfo.md
++++ b/docs/user/07-channels-zones-vfo.md
+@@ -140,8 +140,9 @@ Focus a row and press **OK**:
+ | Row | What OK does |
+ |---|---|
+ | Two choices (mode, timeslot, bandwidth, RX only, scan, VOX, tone burst, direct mode, beeps, talker alias, battery saver) | switches to the other one |
+-| Power, RX CTCSS/DCS, TX CTCSS/DCS, color code, TX time-out | opens a picker: turn the knob (or Up / Down) to the value, **OK** keeps it, **Back** cancels. Color code and time-out also take digits |
+-| RX CTCSS/DCS, TX CTCSS/DCS, typed | type a CTCSS tone with its tenths digit: **8 8 5** is 88.5, **1 3 1 8** is 131.8. Under 60 the digits are whole Hz: **6 7** is 67.0, **1 0 0** is 100.0. Start with **0** for a DCS code: **0 2 3** is D023N. **Back** takes the last digit back. For an inverted DCS code, turn the knob one step: each code's I follows its N (D023N, D023I, D025N) |
++| Power, RX CTCSS, RX DCS, TX CTCSS, TX DCS, color code, TX time-out | Turn the knob or press **Up** or **Down** to pick a value. **OK** keeps it and **Back** cancels. Color code and time-out also take digits. Each direction stores one tone. Choosing a CTCSS tone replaces DCS for that direction and vice versa. |
++| RX CTCSS, TX CTCSS | Type the frequency in tenths of a hertz. **8 8 5** gives 88.5 Hz. Values below 60.0 are read as whole hertz, so **6 7** gives 67.0 Hz and **1 0 0** gives 100.0 Hz. |
++| RX DCS, TX DCS | Type three digits from 0 to 7. **0 2 3** gives D023N. One step up selects D023I. **Back** removes the last digit. |
+ | Zones | opens every zone, marked "In" where the channel is. **OK** puts the channel in a zone or takes it out, saved at once. A new channel shows the row once saved |
+ | RX, TX, own ID | type the digits, **OK** keeps them, **Back** takes the last digit back. Digits outside the radio's bands are refused as you type; above 1 GHz that's nine digits, as in the VFO, with **Tools > RX past bands** On. A new RX moves TX with it, so a repeater keeps its offset. If the new RX is in another band (UHF to VHF), or TX would land outside the band, TX is set to the new RX. A frequency the radio only receives, GHz included, saves as an RX only channel in whatever mode you pick |
+ | CRC rejects (DMR, where supported) | turns the checksum reject counter on or off for the channel. It starts at zero when you tune to the saved channel. The row shows the current count while that channel is selected |
+diff --git a/docs/user/08-fm.md b/docs/user/08-fm.md
+index 4599194..b0ee866 100644
+--- a/docs/user/08-fm.md
++++ b/docs/user/08-fm.md
+@@ -59,11 +59,11 @@ channel's stored setting. Channels set to **Radio Default** keep following the r
+ 
+ ## Tones (CTCSS and DCS)
+ 
+-1. **\***, **3**. The tone editor opens on the transmit tone. The radio shows "Up/Dn tone  # TX/RX".
+-2. Press **Up** or **Down** to step through the CTCSS tones and DCS codes. The change is live.
+-3. Press **#** to choose which tone you edit: both receive and transmit, transmit only, or receive only. The editor
+-   starts on both when they are the same.
+-4. Press **OK** or **\*** to close.
++1. Press **\*** and then **3** in FM. The tile shows the active tone family and direction.
++2. Press **#** to cycle through TX, RX and both directions. Matching settings open on both.
++3. Use **P1** or **Left** to switch between CTCSS and DCS. Switching lists leaves the setting unchanged.
++4. Press **Up** or **Down** to apply a tone immediately. Each DCS code has a normal and inverted entry.
++5. Press **OK** or **\*** to close.
+ 
+ With a DCS code, the radio stays on the air for 0.3 s after you release PTT and sends the DCS turn-off tone.
+ Radios set to the same code close their squelch on it, so they don't hear a noise burst at the end.
+diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
+index b589350..e7b2e6a 100644
+--- a/platform/hrc7000/hrc_afsk.c
++++ b/platform/hrc7000/hrc_afsk.c
+@@ -52,8 +52,19 @@ static bool irq_set;
+ static int16_t chunk[C7_PROMPT_CHUNK];
+ static bool pending;
++#if CONFIG_DTMF
++static bool pair;
++static uint32_t pair_phase[2], pair_step[2];
++static int16_t pair_gain[2];
++#endif
+ 
+ static void fill(void)
+ {
+ 	for (;;) {
++#if CONFIG_DTMF
++		if (pair && !pending) {
++			afsk_pcm_pair(pair_phase, pair_step, pair_gain, chunk, C7_PROMPT_CHUNK);
++			pending = true;
++		}
++#endif
+ 		if (!pending) {
+ 			if (done) {
+@@ -107,4 +118,19 @@ static bool route(bool on)
+ }
+ 
++static void start_stream(void)
++{
++	done = false;
++	pending = false;
++	drain = 0;
++	if (!irq_set) {
++		hrc_irq_register(IRQ_TIMER4, tick);
++		hrc_irq_enable(IRQ_TIMER4, true);
++		irq_set = true;
++	}
++	fill();
++	busy = true;
++	hrc_timer_periodic(TIMER_AFSK, TICK_US);
++}
++
+ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark, uint16_t space, uint8_t level)
+ {
+@@ -125,15 +151,5 @@ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark,
+ 	if (space == AFSK_SPACE_HZ)
+ 		afsk_mod_mark_gain(&mod, hooks->mark_q12);	// (MDC-1200's 1800 Hz space: not measured, left alone)
+-	done = false;
+-	pending = false;
+-	drain = 0;
+-	if (!irq_set) {
+-		hrc_irq_register(IRQ_TIMER4, tick);
+-		hrc_irq_enable(IRQ_TIMER4, true);
+-		irq_set = true;
+-	}
+-	fill();
+-	busy = true;
+-	hrc_timer_periodic(TIMER_AFSK, TICK_US);
++	start_stream();
+ 	return true;
+ }
+@@ -149,4 +165,7 @@ static void tx_stop(void)
+ 	hrc_timer_stop(TIMER_AFSK);
+ 	busy = false;
++#if CONFIG_DTMF
++	pair = false;
++#endif
+ 	hrc_irq_restore(s);
+ 	if (routed) {
+@@ -154,4 +173,30 @@ static void tx_stop(void)
+ 	}
+ }
++
++#if CONFIG_DTMF
++bool hrc_afsk_dtmf(uint16_t low, uint16_t high, bool wide)
++{
++	if (low == 0) {
++		if (pair)
++			tx_stop();
++		return true;
++	}
++	if (modem == NULL || hooks == NULL || (busy && !pair))
++		return false;
++	if (pair)
++		tx_stop();
++	if (!route(true))
++		return false;
++	// Reserve headroom for DCS and halve both tones on narrow channels.
++	pair_gain[0] = wide ? 360 : 180;
++	pair_gain[1] = wide ? 280 : 140;
++	pair_phase[0] = pair_phase[1] = 0;
++	pair_step[0] = (uint32_t)(((uint64_t)low << 32) / 8000u);
++	pair_step[1] = (uint32_t)(((uint64_t)high << 32) / 8000u);
++	pair = true;
++	start_stream();
++	return true;
++}
++#endif
+ #endif
+ 
+diff --git a/platform/hrc7000/hrc_afsk.h b/platform/hrc7000/hrc_afsk.h
+index 3d4c3d2..d486136 100644
+--- a/platform/hrc7000/hrc_afsk.h
++++ b/platform/hrc7000/hrc_afsk.h
+@@ -34,6 +34,10 @@ void hrc_afsk_attach(hrc7000_t *modem, const hrc_afsk_board_t *board);
+ // Receive works with CONFIG_APRS_RX or CONFIG_CW and the DMR glue's system interrupt (CONFIG_DMR).
+ // Without AFSK transmit, the receive-only HAL leaves all tx_* methods NULL.
+ extern const hal_afsk_t hrc_afsk;
++#if CONFIG_APRS_AFSK && CONFIG_DTMF
++// low == 0 stops only a DTMF pair, never an APRS or MDC transmission.
++bool hrc_afsk_dtmf(uint16_t low, uint16_t high, bool wide);
++#endif
+ #endif
+ 
+ #endif
+diff --git a/tests/host/aprsTest.c b/tests/host/aprsTest.c
+index 83334a8..9079a5d 100644
+--- a/tests/host/aprsTest.c
++++ b/tests/host/aprsTest.c
+@@ -257,6 +257,25 @@ static int afsk_run(uint32_t mod_rate, uint32_t demod_rate, float snr_db, float
+ 	return afsk_run_emph(mod_rate, demod_rate, snr_db, tilt, EMPH_NONE, count);
+ }
+ 
++// DTMF 5 at 8 kHz. A full FIFO can defer a chunk, but neither oscillator may restart.
++static void test_pcm_pair(void)
++{
++	const uint32_t step[2] = { (uint32_t)((770ull << 32) / 8000), (uint32_t)((1336ull << 32) / 8000) };
++	const int16_t gain[2] = { 360, 280 };
++	uint32_t phase[2] = { 0, 0 }, split[2] = { 0, 0 };
++	int16_t ref[96], chunks[96];
++	afsk_pcm_pair(phase, step, gain, ref, 96);
++	for (int i = 0; i < 96; i += 32)
++		afsk_pcm_pair(split, step, gain, chunks + i, 32);
++	CHECK(!memcmp(ref, chunks, sizeof ref) && !memcmp(phase, split, sizeof phase), "PCM phase after three chunks");
++	for (int i = 0; i < 96; i++) {
++		double t = 2.0 * 3.141592653589793 * i / 8000.0;
++		double expected = 360 * sin(770 * t) + 280 * sin(1336 * t);
++		// Eight phase bits select the sine table, then the integer sum is truncated.
++		CHECK(abs(ref[i]) <= 640 && fabs(ref[i] - expected) < 17.0, "DTMF pair sample %d", i);
++	}
++}
++
+ static void test_afsk(void)
+ {
+ 	int n = afsk_run(8000, 8000, 40.0f, 0.0f, 20);
+@@ -1521,6 +1540,7 @@ int main(int argc, char **argv)
+ 	test_fcs();
+ 	test_addresses();
+ 	test_hdlc();
++	test_pcm_pair();
+ 	test_afsk();
+ 	test_afsk_mark_gain();
+ 	test_position_build();
+diff --git a/tests/host/gfxTest.c b/tests/host/gfxTest.c
+--- a/tests/host/gfxTest.c
++++ b/tests/host/gfxTest.c
+@@ -250,9 +250,18 @@
+ 	CHECK(ui_quick_tile(QT_TONE, &v, &s, label, sizeof label, value, sizeof value));
+ 	CHECK(strcmp(value, GLYPH_DOT "T100.0") == 0);
+ 	s.quick_focus = QT_TONE; s.quick_edit = true; s.tone_target = RADIO_TONE_TX;
++	// Portrait tiles put the direction on its own line. Smaller displays keep it in the label.
++	bool stacked = gfx_width() >= 200 && gfx_height() >= 300;
++	s.tone_dcs = false;
++	s.tone_edit = v.ch.tx_tone;
++	CHECK(ui_quick_tile(QT_TONE, &v, &s, label, sizeof label, value, sizeof value));
++	CHECK(strcmp(label, stacked ? "3CTCSS" : "3CTCSS TX") == 0 && strcmp(value, "100.0") == 0);
++	s.tone_dcs = true;
++	CHECK(ui_quick_tile(QT_TONE, &v, &s, label, sizeof label, value, sizeof value));
++	CHECK(strcmp(value, "None") == 0);	// switching families hides the existing CTCSS tone
+ 	s.tone_edit.type = TONE_DCS_INV; s.tone_edit.value = 0754;
+ 	CHECK(ui_quick_tile(QT_TONE, &v, &s, label, sizeof label, value, sizeof value));
+-	CHECK(strcmp(label, "3Tone TX") == 0 && strcmp(value, "D754I") == 0);
++	CHECK(strcmp(label, stacked ? "3DCS" : "3DCS TX") == 0 && strcmp(value, "D754I") == 0);
+ 	ui_draw_quick(&v, &s);
+ 	snprintf(name, sizeof name, "%s_quick_tone", cls); save(name);
+ 	s.quick_edit = false;
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+index e75137f..8c811ea 100644
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -2117,6 +2117,26 @@ static void test_tone_lists(void)
+ 	t = tones_step(&(subtone_t){ TONE_DCS, 0754 }, 1);
+ 	CHECK(t.type == TONE_DCS_INV && t.value == 0754);
+ 
++	// Each filtered list wraps through Off in both directions, including all inverted codes.
++	for (int family = 0; family < 2; family++) {
++		int count = family ? 2 * TONES_DCS_COUNT : TONES_CTCSS_COUNT;
++		for (int dir = -1; dir <= 1; dir += 2) {
++			t = (subtone_t){ TONE_NONE, 0 };
++			for (int i = 0; i < count; i++) {
++				t = tones_step_list(&t, dir, family != 0);
++				int index = (family ? TONES_CTCSS_COUNT : 0) + (dir > 0 ? i + 1 : count - i);
++				subtone_t want = tones_picker((uint16_t)index);
++				CHECK(t.type == want.type && t.value == want.value);
++			}
++			t = tones_step_list(&t, dir, family != 0);
++			CHECK(t.type == TONE_NONE);
++		}
++	}
++	t = tones_step_list(&(subtone_t){ TONE_CTCSS, 885 }, 1, true);
++	CHECK(t.type == TONE_DCS && t.value == 0023);
++	t = tones_step_list(&(subtone_t){ TONE_DCS_INV, 0023 }, -1, false);
++	CHECK(t.type == TONE_CTCSS && t.value == 2541);
++
+ 	// A non-standard tone steps to its neighbors
+ 	subtone_t odd = { TONE_CTCSS, 1500 };
+ 	CHECK(!tones_standard(&odd) && tones_valid(&odd));
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index 9b5de2f..fbc02ae 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -883,21 +883,31 @@ static const flow_t flows[] = {
+ 	{ "E time-out spinner", "ok 5 ok down down down down down down down down down down down down down down down down",
+ 	  "ok up up ok", "shows=30_s", 4, false },
+ #if CONFIG_SUBTONE
+-	// Channel 1's RX tone is row 9 (none), its TX tone row 10 (100.0): the spinner walks the standard tone list
++	// Channel 1's RX CTCSS is row 9 (none), its TX CTCSS row 11 (100.0).
+ 	{ "E RX tone spinner from none", "ok 5 up up ok down down down down down down down down", "ok up ok",
+ 	  "shows=67.0", 3, false },
+-	{ "E TX tone spinner, Up", "ok 5 up up ok down down down down down down down down down", "ok up ok",
++	{ "E TX tone spinner, Up", "ok 5 up up ok down down down down down down down down down down", "ok up ok",
+ 	  "shows=103.5 hides=100.0", 3, false },
+-	{ "E TX tone spinner, Down", "ok 5 up up ok down down down down down down down down down", "ok down ok",
++	{ "E TX tone spinner, Down", "ok 5 up up ok down down down down down down down down down down", "ok down ok",
+ 	  "shows=97.4", 3, false },
+-	// Digits type the tone: CTCSS with the last digit the tenths, whole Hz under 60; a leading 0 types a DCS code
++	{ "E accepting an empty TX DCS row preserves TX CTCSS",
++	  "ok 5 up up ok down down down down down down down down down down down", "ok ok up",
++	  "shows=100.0 writes=0", 3, false },
++	{ "E TX DCS replaces TX CTCSS, Back corrects a digit",
++	  "ok 5 up up ok down down down down down down down down down down down", "ok 1 1 5 back 4 ok",
++	  "shows=D114N hides=100.0 writes=0", 7, false },
++	{ "E DCS normal to inverted", "ok 5 up up ok down down down down down down down down down", "ok 0 2 3 up ok",
++	  "shows=D023I", 6, false },
++	{ "E DCS refuses a non-octal first digit", "ok 5 up up ok down down down down down down down down down",
++	  "ok 9", "toast=DCS_codes_use", 2, false },
++	// CTCSS takes tenths or whole Hz. The DCS rows take three octal digits.
+ 	{ "E RX tone typed, tenths", "ok 5 up up ok down down down down down down down down", "ok 8 8 5 ok", "shows=88.5 writes=0", 5, false },
+ 	{ "E RX tone typed, whole Hz", "ok 5 up up ok down down down down down down down down", "ok 6 7 ok", "shows=67.0", 4, false },
+-	{ "E TX tone typed over the stored one", "ok 5 up up ok down down down down down down down down down", "ok 1 3 1 8 ok", "shows=131.8 hides=100.0", 6, false },
+-	{ "E TX tone shows the digits as typed", "ok 5 up up ok down down down down down down down down down", "ok 8 8", "shows=88.0", 3, false },
+-	{ "E RX tone typed DCS", "ok 5 up up ok down down down down down down down down", "ok 0 2 3 ok", "shows=D023N", 5, false },
+-	{ "E DCS refuses digits past 7", "ok 5 up up ok down down down down down down down down", "ok 0 2 8", "toast=DCS_codes_use shows=D2", 4, false },
+-	{ "E DCS not on the list is refused", "ok 5 up up ok down down down down down down down down", "ok 0 7 7 7 ok", "toast=Not_a_DCS_code", 6, false },
++	{ "E TX tone typed over the stored one", "ok 5 up up ok down down down down down down down down down down", "ok 1 3 1 8 ok", "shows=131.8 hides=100.0", 6, false },
++	{ "E TX tone shows the digits as typed", "ok 5 up up ok down down down down down down down down down down", "ok 8 8", "shows=88.0", 3, false },
++	{ "E RX tone typed DCS", "ok 5 up up ok down down down down down down down down down", "ok 0 2 3 ok", "shows=D023N", 5, false },
++	{ "E DCS refuses digits past 7", "ok 5 up up ok down down down down down down down down down", "ok 0 2 8", "toast=DCS_codes_use shows=D02", 4, false },
++	{ "E DCS not on the list is refused", "ok 5 up up ok down down down down down down down down down", "ok 7 7 7 ok", "toast=Not_a_DCS_code", 5, false },
+ 	{ "E CTCSS out of range is refused", "ok 5 up up ok down down down down down down down down", "ok 9 9 9 9 ok", "toast=CTCSS_goes", 6, false },
+ 	{ "E BACK takes a tone digit back", "ok 5 up up ok down down down down down down down down", "ok 8 8 5 back ok", "shows=88.0", 6, false },
+ 	{ "E the knob steps on from a typed tone", "ok 5 up up ok down down down down down down down down", "ok 8 8 5 up ok", "shows=91.5", 6, false },
+@@ -1668,6 +1678,9 @@ static const flow_t flows[] = {
+ 
+ // GD-77 key map on its 128x64 monochrome screen only (it has the Left / Right arrow keys)
+ static const flow_t flows_mono[] = {
++#if CONFIG_SUBTONE && CONFIG_VFO && CONFIG_VFO_FM
++	{ "Quick Left selects DCS in reverse order", "ok 4 up ok quick 3", "left down", "shows=D754I", 2, false },
++#endif
+ 	LONG_MESSAGE_FLOWS
+ 	{ "2 Right steps to the next zone on Home", "", "right", "zone=1 screen=home", 1, false },
+ 	{ "2 Left steps back a zone", "right", "left", "zone=0 screen=home", 1, false },
+@@ -1693,6 +1706,12 @@ static const flow_t flows_mono[] = {
+ 
+ // DM-1701 key map only: the top side key, long waits
+ static const flow_t flows_k[] = {
++#if CONFIG_SUBTONE && CONFIG_VFO && CONFIG_VFO_FM
++	{ "Quick P1 selects DCS", "ok 4 up ok quick 3", "user1 up", "shows=D023N", 2, false },
++	{ "Quick browsing does not change CTCSS", "ok 4 up ok quick 3 up", "user1 user1", "shows=67.0", 2, false },
++	{ "Quick keeps separate TX and RX tones", "ok 4 up ok quick 3 ctx user1 up ctx user1 up",
++	  "ctx ctx", "shows=D023N", 2, false },
++#endif
+ 	LONG_MESSAGE_FLOWS
+ 	// Dual watch on the side keys: SK2 is A/B pressed, Dual watch held; P1 / P2 (zones) and the knob act on the
+ 	// selected channel
+@@ -1718,7 +1737,7 @@ static const flow_t flows_k[] = {
+ 	{ "S large text is the third row", "", "ok 7 2 down down ok", "set8=1", 6, false },
+ #endif
+ #if CONFIG_SUBTONE && CONFIG_CHANNEL_EDIT
+-	{ "E TX tone spinner, the knob", "ok 5 up up ok down down down down down down down down down", "ok enc+ enc+ ok",
++	{ "E TX tone spinner, the knob", "ok 5 up up ok down down down down down down down down down down", "ok enc+ enc+ ok",
+ 	  "shows=107.2", 4, false },
+ #endif
+ 	{ "E emergency: hold the top key", "", "long:emerg", "toast=EMERGENCY_sent", 1, false },

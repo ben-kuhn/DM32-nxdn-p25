@@ -8,6 +8,11 @@ on:
       - '.github/workflows/signal-tools-build.yml'
       - 'experiments/signal-tools/**'
       - 'integration/current/signal-tools-*.patch'
+      - 'integration/current/dtmf-dcs-ctcss-only.patch'
+      - 'integration/current/radio-channel-delete.patch'
+      - 'integration/current/aprs-beacon-formats.patch'
+      - 'integration/current/aprs-rx-auto-tune.patch'
+      - 'integration/current/tetra-lora-aprs.patch'
       - 'tools/build_current.py'
       - 'tools/*signal*.py'
       - 'tools/integrate_*.py'
@@ -49,13 +54,26 @@ jobs:
         run: |
           python3 tools/build_current.py --signal-tools --jobs 4
           bash tools/check_signal_tools.sh
-      - name: Check TETRA on both boards and test the radio state machine and UI
+      - name: Compile and test the TETRA RX and LoRa APRS profile
         env:
           NO_KISS: "1"
         run: |
           python3 tools/build_current.py --tetra --jobs 4
-          make -C build/tetra/tests/host -j4 run-tetra check-tetra-ui
-          python3 tools/build_current.py --tetra --tetra-board dm1801pro --jobs 4
+          make -C build/tetra/tests/host -j4 run-tetra check-tetra-ui run-lora
+          cd build/tetra
+          git fetch --no-tags --depth=1 "$GITHUB_WORKSPACE" "$GITHUB_SHA"
+          export MAKEFLAGS="CROSS=$GITHUB_WORKSPACE/toolchain/bin/csky-elf- RFOUNDRY_PRESET=custom LTO=1 CONFIG_TETRA=y CONFIG_LORA_TX=y CONFIG_M17=y CONFIG_MDC1200=y CONFIG_DSTAR=y CONFIG_MONITOR_SCAN=y CONFIG_CW=y CONFIG_SATELLITE_TLE=n CONFIG_NET_PPP=n CONFIG_DMR_IP_GATEWAY=n CONFIG_LANG_ES=y CONFIG_LANG_DEFAULT_ES=y CONFIG_NET_HTTP=n CONFIG_SFR=n"
+          python3 tools/release.py --board dm32 --version "${GITHUB_SHA:0:8}-tetra" --git "$GITHUB_SHA"
+          (cd dist && sha256sum --check SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: dm32-tetra-lora
+          path: build/tetra/dist/
+          if-no-files-found: error
+      - name: Check the independent DM-1801 Pro TETRA profile
+        env:
+          NO_KISS: "1"
+        run: python3 tools/build_current.py --tetra --tetra-board dm1801pro --jobs 4
       - name: Verify the codec-free Signal Tools package
         run: |
           python3 tools/package_signal_tools.py

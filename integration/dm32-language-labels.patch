@@ -1,53 +1,13 @@
 diff --git a/tools/languages/es.json b/tools/languages/es.json
-index ce4fa32..6eb17cf 100644
+index 3042218..abe1f81 100644
 --- a/tools/languages/es.json
 +++ b/tools/languages/es.json
-@@ -702,6 +702,7 @@
-  "No USB network on this radio": "Este radio no cuenta con red USB",
-  "No actions for this result": "No se pueden tomar ninguna medida para lograr este resultado",
-  "No actions here": "No hay ninguna acción que se pueda llevar a cabo aquí",
-+ "No active TG": "Sin TG activo",
-  "No activity yet": "Aún no hay ninguna actividad",
-  "No answer": "No hay respuesta",
-  "No answer from ": "No hubo respuesta alguna ",
-@@ -1317,6 +1318,7 @@
-  "UTC": "UTC",
-  "Unavailable": "No disponible",
-  "Unchecked": "Sin control",
-+ "Unconfirmed": "Sin confirmar",
-  "Unidentified": "No identificado",
-  "Unknown": "Desconocido",
-  "Unknown channel ": "Canal desconocido ",
-@@ -1375,6 +1377,23 @@
-  "Volume: use the knob": "Volumen: utilice el botón correspondiente",
-  "WAITING": "WAITING",
-  "WAKING RPT": "WAKING RPT",
-+ "WIRES-X room": "Sala WIRES-X",
-+ "Bad call": "Indicativo inválido",
-+ "Bad node ID": "ID nodo inválido",
-+ "Bad room ID": "ID sala inválido",
-+ "Bad state": "Estado inválido",
-+ "Layout": "Formato",
-+ "No rooms found": "No se encontraron salas",
-+ "OK connect  Back": "OK conectar  Atrás",
-+ "Previous page": "Página anterior",
-+ "Reply bytes": "Bytes de resp.",
-+ "Reply issue": "Motivo",
-+ "Rooms": "Salas",
-+ "Search rooms": "Buscar salas",
-+ "Seq/St/ETX": "Sec/Est/ETX",
-+ "Still linked": "Sigue conectado",
-+ "Unsupported reply format": "Formato de respuesta no compatible",
-+ "Wrong room": "Sala incorrecta",
-  "Wait": "Espera",
-  "Wait before retrying": "Espere antes de intentarlo de nuevo",
-  "Wait for idle digital channel": "Espere por el canal digital en modo inactivo",
-@@ -1520,5 +1539,117 @@
-  "Next page": "Sig. página",
-  "Select a decoder": "Elige decodificador",
-  "Skip unknown": "Omitir desconocidas",
-- "Stop RX": "Detener RX"
-+ "Stop RX": "Detener RX",
+@@ -1646,5 +1646,117 @@
+  "Copy repeater to VFO": "Copiar repetidor a VFO",
+  "Copy voice to VFO": "Copiar voz a VFO",
+  "Unknown CTCSS tone": "CTCSS desconocido",
+- "Outside VFO range": "Fuera de banda"
++ "Outside VFO range": "Fuera de banda",
 + " (asked elsewhere)": " (pedido en otro sitio)",
 + " (asked)": " (pedido)",
 + " group": " grupo",
@@ -162,55 +122,15 @@ index ce4fa32..6eb17cf 100644
 + "direct": "directo"
  }
 diff --git a/tools/languages/ja.json b/tools/languages/ja.json
-index eed881a..c2ecca3 100644
+index c6f3dcf..de7d996 100644
 --- a/tools/languages/ja.json
 +++ b/tools/languages/ja.json
-@@ -702,6 +702,7 @@
-  "No USB network on this radio": "このラジオには、USBネットワーク機能はありません",
-  "No actions for this result": "この結果については、何の措置も講じられていません",
-  "No actions here": "ここには何の行動もありません",
-+ "No active TG": "通話中のTGなし",
-  "No activity yet": "まだ何の活動もありません",
-  "No answer": "返事はありません",
-  "No answer from ": "何の返事もありませんでした ",
-@@ -1317,6 +1318,7 @@
-  "UTC": "UTC",
-  "Unavailable": "利用できません",
-  "Unchecked": "制御されない状態",
-+ "Unconfirmed": "未確認",
-  "Unidentified": "識別不能",
-  "Unknown": "不明",
-  "Unknown channel ": "不明なチャンネル ",
-@@ -1375,6 +1377,23 @@
-  "Volume: use the knob": "音量調節は、ノブを使って行います",
-  "WAITING": "待機中",
-  "WAKING RPT": "WAKING RPT",
-+ "WIRES-X room": "WIRES-X ルーム",
-+ "Bad call": "コール不正",
-+ "Bad node ID": "ノードID不正",
-+ "Bad room ID": "ルームID不正",
-+ "Bad state": "状態不正",
-+ "Layout": "形式",
-+ "No rooms found": "ルームなし",
-+ "OK connect  Back": "OK 接続  戻る",
-+ "Previous page": "前のページ",
-+ "Reply bytes": "応答バイト",
-+ "Reply issue": "応答エラー",
-+ "Rooms": "ルーム",
-+ "Search rooms": "ルーム検索",
-+ "Seq/St/ETX": "順/状態/ETX",
-+ "Still linked": "接続中",
-+ "Unsupported reply format": "未対応の応答形式",
-+ "Wrong room": "別のルーム",
-  "Wait": "お待ちください",
-  "Wait before retrying": "再試行する前に、少し待ってください",
-  "Wait for idle digital channel": "アイドル状態のデジタルチャンネルを待ちます",
-@@ -1520,5 +1539,117 @@
-  "Next page": "次のページ",
-  "Select a decoder": "デコーダを選択",
-  "Skip unknown": "不明な信号を除外",
-- "Stop RX": "受信停止"
-+ "Stop RX": "受信停止",
+@@ -1646,5 +1646,117 @@
+  "Copy repeater to VFO": "レピータを VFO へ",
+  "Copy voice to VFO": "音声周波数を VFO へ",
+  "Unknown CTCSS tone": "不明な CTCSS",
+- "Outside VFO range": "VFO 範囲外"
++ "Outside VFO range": "VFO 範囲外",
 + " (asked elsewhere)": " (他で要求)",
 + " (asked)": " (要求済み)",
 + " group": " グループ",
@@ -325,55 +245,15 @@ index eed881a..c2ecca3 100644
 + "direct": "直接"
  }
 diff --git a/tools/languages/ko.json b/tools/languages/ko.json
-index 9a84127..80b6887 100644
+index a33caf5..0fddb48 100644
 --- a/tools/languages/ko.json
 +++ b/tools/languages/ko.json
-@@ -702,6 +702,7 @@
-  "No USB network on this radio": "이 라디오에는 USB 네트워크 기능이 없습니다",
-  "No actions for this result": "이 결과에 대해서는 어떠한 조치도 취하지 않습니다",
-  "No actions here": "여기에는 아무런 조치도 취해지지 않았습니다",
-+ "No active TG": "활성 TG 없음",
-  "No activity yet": "아직 어떤 활동도 없음",
-  "No answer": "답변이 없습니다",
-  "No answer from ": "아무런 답변도 없었습니다 ",
-@@ -1317,6 +1318,7 @@
-  "UTC": "UTC",
-  "Unavailable": "사용할 수 없음",
-  "Unchecked": "제어되지 않은 상태",
-+ "Unconfirmed": "미확인",
-  "Unidentified": "정체불명의",
-  "Unknown": "알 수 없음",
-  "Unknown channel ": "알 수 없는 채널 ",
-@@ -1375,6 +1377,23 @@
-  "Volume: use the knob": "볼륨 조절: 버튼을 사용하세요",
-  "WAITING": "대기 중",
-  "WAKING RPT": "WAKING RPT",
-+ "WIRES-X room": "WIRES-X 방",
-+ "Bad call": "호출 부호 오류",
-+ "Bad node ID": "노드 ID 오류",
-+ "Bad room ID": "방 ID 오류",
-+ "Bad state": "상태 오류",
-+ "Layout": "형식",
-+ "No rooms found": "방 없음",
-+ "OK connect  Back": "OK 연결  뒤로",
-+ "Previous page": "이전 페이지",
-+ "Reply bytes": "응답 바이트",
-+ "Reply issue": "응답 오류",
-+ "Rooms": "방 목록",
-+ "Search rooms": "방 검색",
-+ "Seq/St/ETX": "순번/상태/ETX",
-+ "Still linked": "연결 유지",
-+ "Unsupported reply format": "미지원 응답 형식",
-+ "Wrong room": "다른 방",
-  "Wait": "대기",
-  "Wait before retrying": "재시도하기 전에 잠시 기다려 주세요",
-  "Wait for idle digital channel": "유휴 디지털 채널을 기다려 주세요",
-@@ -1520,5 +1539,117 @@
-  "Next page": "다음 페이지",
-  "Select a decoder": "디코더 선택",
-  "Skip unknown": "미확인 신호 건너뛰기",
-- "Stop RX": "수신 중지"
-+ "Stop RX": "수신 중지",
+@@ -1646,5 +1646,117 @@
+  "Copy repeater to VFO": "중계기를 VFO로 복사",
+  "Copy voice to VFO": "음성 주파수를 VFO로",
+  "Unknown CTCSS tone": "알 수 없는 CTCSS",
+- "Outside VFO range": "VFO 범위 밖"
++ "Outside VFO range": "VFO 범위 밖",
 + " (asked elsewhere)": " (다른 곳에서 요청)",
 + " (asked)": " (요청됨)",
 + " group": " 그룹",
@@ -488,55 +368,15 @@ index 9a84127..80b6887 100644
 + "direct": "직접"
  }
 diff --git a/tools/languages/ru.json b/tools/languages/ru.json
-index d2add7f..37c0075 100644
+index d0c451f..b4d6abc 100644
 --- a/tools/languages/ru.json
 +++ b/tools/languages/ru.json
-@@ -702,6 +702,7 @@
-  "No USB network on this radio": "На этом радио нет подключения к USB-сети",
-  "No actions for this result": "Никаких действий по этому результату не предпринимается",
-  "No actions here": "Здесь нет никаких действий",
-+ "No active TG": "Нет активных TG",
-  "No activity yet": "Пока никакой активности нет",
-  "No answer": "Никакого ответа",
-  "No answer from ": "Никакого ответа не последовало ",
-@@ -1317,6 +1318,7 @@
-  "UTC": "UTC",
-  "Unavailable": "Не доступно",
-  "Unchecked": "Не контролируемые",
-+ "Unconfirmed": "Не подтверждено",
-  "Unidentified": "Неопознанное",
-  "Unknown": "Неизвестно",
-  "Unknown channel ": "Неизвестный канал ",
-@@ -1375,6 +1377,23 @@
-  "Volume: use the knob": "Объем: используйте ручку для регулировки",
-  "WAITING": "Ожидание",
-  "WAKING RPT": "WAKING RPT",
-+ "WIRES-X room": "Комната WIRES-X",
-+ "Bad call": "Неверн. позывной",
-+ "Bad node ID": "Ошибка ID узла",
-+ "Bad room ID": "Ошибка ID комнаты",
-+ "Bad state": "Ошибка статуса",
-+ "Layout": "Формат",
-+ "No rooms found": "Нет комнат",
-+ "OK connect  Back": "OK вход  Назад",
-+ "Previous page": "Пред. стр.",
-+ "Reply bytes": "Байты ответа",
-+ "Reply issue": "Причина",
-+ "Rooms": "Комнаты",
-+ "Search rooms": "Поиск комнат",
-+ "Seq/St/ETX": "Ном/Ст/ETX",
-+ "Still linked": "Ещё подключён",
-+ "Unsupported reply format": "Формат не поддержан",
-+ "Wrong room": "Другая комната",
-  "Wait": "Ожидайте",
-  "Wait before retrying": "Подождите немного, прежде чем повторять попытку",
-  "Wait for idle digital channel": "Подождите, пока не появится бесплатный цифровой канал",
-@@ -1520,5 +1539,117 @@
-  "Next page": "След. стр.",
-  "Select a decoder": "Выбор декодера",
-  "Skip unknown": "Пропуск неизвестных",
-- "Stop RX": "Стоп приёма"
-+ "Stop RX": "Стоп приёма",
+@@ -1646,5 +1646,117 @@
+  "Copy repeater to VFO": "Репитер в VFO",
+  "Copy voice to VFO": "Голос в VFO",
+  "Unknown CTCSS tone": "Неизвестный CTCSS",
+- "Outside VFO range": "Вне диапазона VFO"
++ "Outside VFO range": "Вне диапазона VFO",
 + " (asked elsewhere)": " (запрошено в другом месте)",
 + " (asked)": " (запрошено)",
 + " group": " группа",

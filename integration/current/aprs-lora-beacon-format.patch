@@ -1,0 +1,110 @@
+--- a/apps/lora.c
++++ b/apps/lora.c
+@@ -69,8 +69,8 @@
+ #define STANDING_S	900u		// SmartBeaconing: standing still, or with no speed to go by
+ #define TURN_S		30u
+ enum { B_NONE, B_ASKED, B_SENT, B_FAILED, B_NO_CALL, B_NO_POSITION };
+-enum { R_SEND, R_MESSAGES, R_WHEN, R_COMMENT, R_EACH, R_ALTITUDE, R_SYMBOL, R_SSID, R_PATH, R_POWER, R_CHANNEL, R_CUSTOM, ROWS };
+-enum { S_NO_ALTITUDE = 1, S_DIRECT = 2, S_UK = 4 };
++enum { R_SEND, R_MESSAGES, R_WHEN, R_COMMENT, R_EACH, R_ALTITUDE, R_SYMBOL, R_SSID, R_PATH, R_POWER, R_CHANNEL, R_CUSTOM, R_POSITION_FORMAT, ROWS };
++enum { S_NO_ALTITUDE = 1, S_DIRECT = 2, S_UK = 4, S_UNCOMPRESSED = 8 };
+ #define LORA_SAVED_HZ		0x1fffffffu
+ #define LORA_SAVED_UK		(1u << 29)
+ #define LORA_SAVED_CUSTOM	(1u << 30)
+@@ -274,7 +274,7 @@
+ 	static aprs_view_t v;
+ 	static char info[64], say[sizeof set.comment];
+ 	aprs_cfg_t c;
+-	aprs_report_t r = { .compressed = true, .messaging = true, .comment = say };
++	aprs_report_t r = { .compressed = (set.flags & S_UNCOMPRESSED) == 0, .messaging = true, .comment = say };
+ 	sbuf_t b;
+ 
+ 	aprs_get_view(&v);
+@@ -508,6 +508,10 @@
+ 	case R_PATH: sb_str(b, set.flags & S_DIRECT ? on_off(false) : path()); break;
+ 	case R_POWER: sb_str(b, ui_power_name(set.power, channel_hz())); break;
+ 	case R_CHANNEL: put_mhz(b, channel_hz()); break;
++	case R_POSITION_FORMAT:
++		sb_str(b, set.flags & S_UNCOMPRESSED ? TR(APRS_FORMAT_UNCOMPRESSED, "Uncompressed") :
++			TR(APRS_FORMAT_BASE91, "Base-91"));
++		break;
+ 	case R_CUSTOM:
+ 		if (editing_frequency)
+ 			put_frequency_edit(b);
+@@ -526,7 +530,8 @@
+ 		TRN(APRS_LABEL_INTERVAL, "Interval"), TRN(LORA_LABEL_COMMENT, "Comment"),
+ 		TRN(LORA_LABEL_COMMENT_EACH, "Comment every"), TRN(LORA_LABEL_ALTITUDE, "Altitude"),
+ 		TRN(APRS_LABEL_SYMBOL, "Symbol"), TRX(APRS_LABEL_SSID, "SSID"), TRN(APRS_LABEL_PATH, "Path"),
+-		TRN(LABEL_POWER, "Power"), TRN(APRS_LABEL_FREQUENCY, "Frequency"), TRX(LORA_CUSTOM_MHZ, "Custom MHz") };
++		TRN(LABEL_POWER, "Power"), TRN(APRS_LABEL_FREQUENCY, "Frequency"), TRX(LORA_CUSTOM_MHZ, "Custom MHz"),
++		TRN(APRS_BEACON_FORMAT, "Beacon format") };
+ 	static aprs_view_t v;
+ 	static aprs_cfg_t c;
+ 	char buf[48], fit[48];
+@@ -590,6 +595,9 @@
+ 		set = k;
+ 	}
+ 	settings_read(&radio_settings);
++	set.flags &= (uint8_t)~S_UNCOMPRESSED;
++	if (radio_settings.lora_uncompressed == 1u)
++		set.flags |= S_UNCOMPRESSED;
+ 	uint32_t channel = radio_settings.lora_channel;
+ 	if (channel & LORA_SAVED_VALID) {
+ 		set.flags &= (uint8_t)~S_UK;
+@@ -611,6 +619,7 @@
+ {
+ 	(void)ctx;
+ 	settings_t *s = settings_begin();
++	s->lora_uncompressed = (set.flags & S_UNCOMPRESSED) != 0;
+ 	s->lora_channel = set.custom_hz | LORA_SAVED_VALID |
+ 		((set.flags & S_UK) ? LORA_SAVED_UK : 0u) | (set.custom_on ? LORA_SAVED_CUSTOM : 0u);
+ 	settings_end(hal_millis());
+@@ -635,7 +644,7 @@
+ 	if (run_store_job(store_channel_job)) {
+ 		saved.custom_hz = set.custom_hz;
+ 		saved.custom_on = set.custom_on;
+-		saved.flags = (uint8_t)((saved.flags & (uint8_t)~S_UK) | (set.flags & S_UK));
++		saved.flags = (uint8_t)((saved.flags & (uint8_t)~(S_UK | S_UNCOMPRESSED)) | (set.flags & (S_UK | S_UNCOMPRESSED)));
+ 	}
+ }
+ 
+@@ -689,6 +698,10 @@
+ 		else if (!(set.flags & S_UK)) set.flags |= S_UK;
+ 		else if (set.custom_hz) set.custom_on = 1;
+ 		else set.flags &= (uint8_t)~S_UK;
++		store_channel();
++		return;
++	case R_POSITION_FORMAT:
++		set.flags ^= S_UNCOMPRESSED;
+ 		store_channel();
+ 		return;
+ 	case R_CUSTOM:
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -280,7 +280,7 @@
+ 	uint8_t rs_airband_step;	// radio_settings_t.airband_step + 1, 0 = the default (25 kHz); appended
+ 	uint8_t rs_scan_start;	// 0 low, 1 current, 2 last, formerly zero padding
+ 	int8_t utc_quarters;	// local offset east of UTC in quarter hours
+-	uint8_t reserved_airband;	// keeps the record free of padding (settings-store.md 3)
++	uint8_t lora_uncompressed;	// 0 = Base-91 (the default); 1 = uncompressed APRS position
+ } settings_t;
+ 
+ // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
+--- a/tests/host/settingsTest.c
++++ b/tests/host/settingsTest.c
+@@ -164,6 +164,7 @@
+ 	CHECK(st.dirty && st.saves == 0);
+ 	w = settings_begin();
+ 	w->squelch = 4;				// another change restarts the wait
++	w->lora_uncompressed = 1;
+ 	w->lora_channel = 0xc0000000u | 433775000u;
+ 	settings_end(2500);
+ 	settings_poll(4000);
+@@ -188,6 +189,7 @@
+ 	CHECK(s.classic_style == 1);
+ 	CHECK(settings_theme(&s) == SETTINGS_THEME_BLACK_ORANGE && settings_crash_contact(&s) == 1000);
+ 	CHECK(s.dstar_tx_eq == 2);
++	CHECK(s.lora_uncompressed == 1);
+ 	CHECK(s.lora_channel == (0xc0000000u | 433775000u));
+ 
+ 	// A change undone before the save: nothing written

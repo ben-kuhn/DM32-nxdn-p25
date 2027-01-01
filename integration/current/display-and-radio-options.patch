@@ -1,0 +1,279 @@
+--- a/core/codeplug/codeplug_kv.h
++++ b/core/codeplug/codeplug_kv.h
+@@ -40,6 +40,11 @@
+ #define CODEPLUG_KEY_TARGET	0x1000u		// call targets the contact record can't hold (0x1000-0x17FF)
+ #define CODEPLUG_KEY_TLIST	0x1800u		// receive lists of call targets (0x1800-0x18FF)
+ #define CODEPLUG_KEY_TRAFFIC	0x1900u		// traffic keys, each a system's (0x1900-0x1CFF)
++#define CODEPLUG_KEY_SPLASH_SECONDS 0x000Du
++#define CODEPLUG_KEY_HIDE_CLOCK 0x000Eu
++#define CODEPLUG_KEY_FM_BUSY 0x000Fu
++#define CODEPLUG_KEY_TMO_LOCK 0x0010u
++#define CODEPLUG_KEY_QUICK_MSG 0x0011u // four printable ASCII messages, up to 32 bytes each
+ #define CODEPLUG_KEY_SIG_STARTUP 0x000Cu	// speaker-only startup sequence, SIG_REC_LEN
+ #define CODEPLUG_KEY_SCAN_ZONES 0x000Au	// multi-zone scan mode and bitmap of physical zone slots
+ #define CODEPLUG_KEY_DSTAR_SUFFIX 0x000Bu	// up to four printable MYCALL suffix bytes
+--- a/core/ui/ui_app.h
++++ b/core/ui/ui_app.h
+@@ -12,6 +12,8 @@
+ #include "radio/radio.h"
+ 
+ // Call once after gfx_init and ui_layout_init (reads the board's key map for fallbacks and hint texts)
++extern bool ui_hide_clock;
++extern char ui_quick_msg[4][33];
+ void ui_app_init(void);
+ // One logical input event (PTT / MONITOR edges included: the radio core gets those from the input layer directly)
+ void ui_app_key(const input_event_t *ev);
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -61,6 +61,8 @@
+ void ui_crit_enter(void);
+ void ui_crit_exit(void);
+ 
++bool ui_hide_clock;
++char ui_quick_msg[4][33];
+ ui_state_t ui_st;
+ ui_target_t ui_target;
+ static const radio_view_t *view;
+--- a/core/ui/ui.c
++++ b/core/ui/ui.c
+@@ -20,6 +20,7 @@
+ #include "input/input.h"
+ #include "radio/radio.h"
+ #include "radio/beep.h"
++#include "codeplug/codeplug_kv.h"
+ #include "config.h"
+ 
+ #ifndef RFOUNDRY_RELEASE
+@@ -133,7 +134,27 @@
+ 	}
+ 	ui_app_init();
+ 	set_backlight(ui_app_brightness());
+-	vTaskDelay(pdMS_TO_TICKS(SPLASH_MS));
++	// Load once at boot. Avoid flash access while drawing a menu or sending a message.
++	uint8_t seconds, hidden;
++	ui_hide_clock = codeplug_kv_get(CODEPLUG_KEY_HIDE_CLOCK, &hidden, 1) == 1 && hidden == 1;
++	for (unsigned i = 0; i < 4; i++) {
++		char *p = ui_quick_msg[i];
++		int n = codeplug_kv_get(CODEPLUG_KEY_QUICK_MSG + i, p, 32);
++		if (n < 1 || n > 32)
++			n = 0;
++		for (int j = 0; j < n; j++)
++			if ((uint8_t)p[j] < 32 || (uint8_t)p[j] > 126)
++				n = 0;
++		p[n] = 0;
++	}
++	uint32_t hold = codeplug_kv_get(CODEPLUG_KEY_SPLASH_SECONDS, &seconds, 1) == 1 &&
++			seconds >= 1 && seconds <= 10 ? seconds * 1000u : SPLASH_MS;
++	// Keep servicing the UI task during longer custom splash holds.
++	while (hold) {
++		uint32_t slice = hold > 500 ? 500 : hold;
++		vTaskDelay(pdMS_TO_TICKS(slice));
++		hold -= slice;
++	}
+ #if CONFIG_SIG_TONES
+ 	radio_req_beep(BEEP_CUSTOM);
+ #endif
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -8,6 +8,7 @@
+ #include <string.h>
+ #include "board.h"
+ #include "ui_nav.h"
++#include "ui_app.h"
+ #include "ui_svc.h"
+ #include "ui_svc_aprs.h"
+ #include "aprs/aprs_fmt.h"
+@@ -498,7 +499,7 @@
+ 		sbuf_t b;
+ 		sb_init(&b, it->label, sizeof it->label);
+ 		sb_chr(&b, '"');
+-		sb_str(&b, tr(canned[i]));
++		sb_str(&b, !compose_aprs() && ui_quick_msg[i][0] ? ui_quick_msg[i] : tr(canned[i]));
+ 		sb_chr(&b, '"');
+ 	} else if (i == CANNED_N) {
+ 		str_copy(it->label, sizeof it->label, TR(MSG_ROW_WRITE, "Write..."));
+@@ -558,7 +559,7 @@
+ 	}
+ 	if (i < CANNED_N) {
+ 		bool aprs = compose_aprs();
+-		send_text(tr(canned[i]), aprs);
++		send_text(!aprs && ui_quick_msg[i][0] ? ui_quick_msg[i] : tr(canned[i]), aprs);
+ 	}
+ 	else if (i == CANNED_N) {
+ #if CONFIG_DMR_SMS || CONFIG_APRS_AFSK
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -349,6 +349,7 @@
+ #endif
+ 
+ typedef struct {
++	bool cps_busy_lock;
+ 	radio_view_t view;
+ #if CONFIG_MONITOR_SCAN
+ 	struct mc_session monitor_session;
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -447,6 +447,8 @@
+ static void kv_load(radio_sm_t *sm, uint32_t now_ms)
+ {
+ 	kv_seen = codeplug_kv_serial();
++	uint8_t lock;
++	sm->cps_busy_lock = codeplug_kv_get(CODEPLUG_KEY_FM_BUSY, &lock, 1) == 1 && lock == 1;
+ #if CONFIG_SIG_TONES
+ 	sig_apply(sm);
+ #endif
+@@ -1956,11 +1958,11 @@
+ // Busy channel lockout (FM): refuse while the channel is in use (by anyone, or by a group with another tone)
+ static bool bcl_busy(const radio_sm_t *sm)
+ {
+-	if (sm->view.ch.mode != RADIO_MODE_FM || sm->set.bcl == RADIO_BCL_OFF) {
++	if (sm->view.ch.mode != RADIO_MODE_FM || (!sm->cps_busy_lock && sm->set.bcl == RADIO_BCL_OFF)) {
+ 		return false;
+ 	}
+ 	bool carrier = sm->view.state == RS_RX || carrier_heard(sm, sm->view.noise);
+-	if (sm->set.bcl == RADIO_BCL_CARRIER) {
++	if (sm->cps_busy_lock || sm->set.bcl == RADIO_BCL_CARRIER) {
+ 		return carrier;
+ 	}
+ 	return carrier && tone_needed(sm) && !sm->view.tone_ok;
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -1965,7 +1965,7 @@
+ 	int suffix = v->temporary ? gfx_text_width(L->medium, GLYPH_DOT) : 0;
+ 	int start = centered_home() ? (w - x - gfx_text_width(nf, fit) - suffix) / 2 : 0;
+ 	if (show_number)
+-		gfx_text(L->medium, start, base - L->medium->ascent, buf, gfx_bpp() == 1 ? ui_col.dim : ui_col.chnum);
++		gfx_text(L->medium, start, base - L->medium->ascent, buf, factory_ui_enabled() && gfx_bpp() != 1 ? ui_col.chnum : ui_col.dim);
+ 	x = gfx_text(nf, start + x, nf == L->large ? y : base - nf->ascent, fit, ui_col.fg);
+ 	if (v->temporary)
+ 		gfx_text(L->medium, x, base - L->medium->ascent, GLYPH_DOT, ui_col.warn);
+@@ -3432,6 +3432,12 @@
+ 		sb_u32(&b, c.src, 1);
+ 	}
+ 	int w = gfx_width();
++	const font_t *sizes[] = { ui_layout.large, ui_layout.medium };
++	for (unsigned i = 0; i < 2; i++)
++		if (y + sizes[i]->h <= limit && gfx_text_width(sizes[i], buf) <= w) {
++			f = sizes[i];
++			break;
++		}
+ 	gfx_text_fit(f, buf, w, fit, sizeof fit);
+ 	gfx_text(f, centered_home() ? (w - gfx_text_width(f, fit)) / 2 : 0, y, fit, ui_col.rx);
+ 	return true;
+@@ -4139,9 +4145,10 @@
+ 	}
+ #if CONFIG_AIR
+ 	// Recents names the source. Keep that identity on Home as well, separately from the called talkgroup.
+-	if (room >= L->medium->h + L->small->h &&
+-	    draw_air_source(v, y + room - L->small->h, L->hint_y))
+-		room -= L->small->h;
++	int source_h = room >= L->medium->h + L->large->h ? L->large->h :
++			room >= 2 * L->medium->h ? L->medium->h : L->small->h;
++	if (room >= L->medium->h + source_h && draw_air_source(v, y + room - source_h, y + room))
++		room -= source_h;
+ #endif
+ 	f = large_font(buf, room, form, sizeof form);
+ 	gfx_text_fit(f, form, w, fit, sizeof fit);
+@@ -4875,7 +4882,7 @@
+ 	if (classic_air_portrait(v, s)) return;
+ #endif
+ #if CONFIG_YSF
+-	if (portrait_calls() && v->ch.mode == RADIO_MODE_YSF && !v->hotspot && !v->tx_auto && !v->aprs_tx &&
++	if ((v->state != RS_IDLE || v->vfo || factory_ui_enabled()) && portrait_calls() && v->ch.mode == RADIO_MODE_YSF && !v->hotspot && !v->tx_auto && !v->aprs_tx &&
+ #if CONFIG_UI_KAWAII && CONFIG_UI_BUBBLES
+ 	    (v->vfo || v->state != RS_IDLE || !custom_ui_enabled()) &&
+ #endif
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -2200,7 +2200,7 @@
+ 	deny_led_start(sm);
+ 	outputs(sm);
+ 	changed(sm);
+-	if (reason != TXDENY_BUSY || !sm->deny_rx || sm->view.ch.mode == RADIO_MODE_DMR) {
++	if (reason != TXDENY_BUSY || !sm->deny_rx || sm->view.ch.mode == RADIO_MODE_DMR || sm->cps_busy_lock) {
+ 		beep(sm, BEEP_TX_DENY);
+ 	}
+ }
+--- a/tests/host/radioFeaturesTest.c
++++ b/tests/host/radioFeaturesTest.c
+@@ -395,8 +395,13 @@
+ static int16_t kv_tone[CODEPLUG_KEY_TX_DENY_TONE - CODEPLUG_KEY_CALL_END_TONE + 1] = { -1, -1, -1, -1 };
+ static uint8_t kv_serial;
+ static sig_rec_t kv_sig[SIG_EV_COUNT], startup;
++static uint8_t busy_key;
+ int codeplug_kv_get(uint16_t key, void *buf, uint16_t max)
+ {
++	if (key == CODEPLUG_KEY_FM_BUSY && max && busy_key) {
++		*(uint8_t *)buf = busy_key;
++		return 1;
++	}
+ 	if (key == CODEPLUG_KEY_SIG_STARTUP && startup.ms10[0] && max >= SIG_REC_LEN) {
+ 		sig_rec_encode(&startup, buf);
+ 		return SIG_REC_LEN;
+@@ -3647,6 +3652,18 @@
+ 
+ static void test_bcl_inhibit(void)
+ {
++	busy_key = 1;
++	start();
++	signal_on(0, 146520000, 30, no_tone);
++	run(100);
++	beep_stats_t before, after;
++	beep_get_stats(&before);
++	req(RREQ_PTT, 1);
++	beep_get_stats(&after);
++	CHECK(sm.view.tx_deny == TXDENY_BUSY && !hw.tx_calls && hw.audio);
++	CHECK(after.played == before.played + 1);
++	req(RREQ_PTT, 0);
++	busy_key = 0;
+ 	start();
+ 	settings(set_bcl_carrier);
+ 	signal_on(0, 146520000, 30, no_tone);
+--- a/core/ui/ui_screens.c
++++ b/core/ui/ui_screens.c
+@@ -3794,6 +3794,13 @@
+ 		air_call_t ac;
+ 		bool air_rx = air_call(v, &ac);
+ 		if (air_rx) {
++			// Give a known caller the first row and keep the destination and lock on the second.
++			if (two && ac.played && ac.name[0] && ac.src && w >= 200 &&
++			    draw_air_source(v, y, y2)) {
++				ac.src = 0;
++				air_call_line(&ac, sm, y2, s->label_first);
++				break;
++			}
+ 			// On a two-row display, keep the caller if the destination pushed it out of the call line.
+ 			bool omitted = air_call_line(&ac, sm, two ? y2 : y, s->label_first);
+ 			if (!two || (omitted && draw_air_source(v, y, y2)))
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -13791,6 +13791,10 @@
+ 	uint8_t threshold = radio_sm_squelch_open_below(sq);
+ 	unsigned open_below = threshold + fm_squelch_open_margin(sm, sq);
+ 	unsigned close_below = threshold + RADIO_SQL_HYST_DB;
++	// A board's level-1 opening margin can consume the entire hysteresis.
++	// Leave one noise count between opening and closing without moving the opening point.
++	if (sq == 1 && close_below <= open_below)
++		close_below = open_below + 1u;
+ 	bool listening = bcast_listening(sm);
+ 	bool opens = (listening || (sm->view.tone_ok && (sq == 0 || st.noise < open_below))) && !dual_peeking(sm) &&
+ 		     !parked(&sm->view.ch) && !sm->view.am_unavailable;
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -1597,8 +1597,14 @@
+ 				CHECK(sm.view.state == RS_RX && hw.audio && sm.close_count == 0);
+ 			}
+ 
+-			// Real carrier loss still closes on the second sample, even at the ordinary close line.
+-			rx_signal(threshold + RADIO_SQL_HYST_DB, true);
++			// Raw 42 cannot open L1, but should not close it again after raw 41.
++			if (level == 1) {
++				rx_signal(fd6818_noise(42), true);
++				poll_for(4 * RADIO_POLL_MS);
++				CHECK(sm.view.state == RS_RX && hw.audio && !sm.close_count);
++			}
++			// Actual loss still closes after two polls on either band.
++			rx_signal(level == 1 ? fd6818_noise(43) : threshold + RADIO_SQL_HYST_DB, true);
+ 			poll_for(RADIO_POLL_MS);
+ 			CHECK(sm.view.state == RS_RX && hw.audio);
+ 			poll_for(RADIO_POLL_MS);

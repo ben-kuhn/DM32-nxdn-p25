@@ -1,0 +1,127 @@
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -281,8 +281,8 @@
+ 	uint8_t rs_scan_start;	// 0 low, 1 current, 2 last, formerly zero padding
+ 	int8_t utc_quarters;	// local offset east of UTC in quarter hours
+ 	uint8_t lora_uncompressed;	// bits 0..3: LoRa plain, advertise voice, omit FM altitude, APRS RX auto-tune
+-	uint8_t kiss_mod;		// KISS modulation: SETTINGS_KISS_MOD_* (was reserved_airband[0]; 0 = AFSK/default)
+-	uint8_t kiss_flags;		// SETTINGS_KISS_FLAG_*: bit 0 = KISS speed bit 2 (19200); 0 on older records
++					// KISS modulation is packed in home_flags bits 5..7 and the 19200 speed bit in
++					// sound_flags bit 3, so settings_t stays 472 bytes.
+ } settings_t;
+ 
+ // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
+@@ -463,14 +463,18 @@
+ #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
+ #define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
+ #define SETTINGS_NET_KISS_SPEED		0x30u	// KISS modem speed (bits 0-1): 0 = 1200, 1 = 2400,
+-						// 2 = 4800, 3 = 9600; 4 = 19200 in kiss_flags bit 0
++						// 2 = 4800, 3 = 9600; 4 = 19200 in sound_flags bit 3
+ #define SETTINGS_NET_KISS_SPEED_SHIFT	4
+ #define SETTINGS_KISS_SPEED_1200	0u
+ #define SETTINGS_KISS_SPEED_2400	1u
+ #define SETTINGS_KISS_SPEED_4800	2u
+ #define SETTINGS_KISS_SPEED_9600	3u
+ #define SETTINGS_KISS_SPEED_19200	4u
+-#define SETTINGS_KISS_FLAG_SPEED_HI	0x01u	// kiss_flags bit 0: speed bit 2
++// KISS modulation in home_flags bits 5..7 and the 19200 speed bit in sound_flags bit 3: upstream's UTC offset and
++// LoRa/APRS option fields took the reserved_airband bytes the KISS fields used, and these bits were still spare.
++#define SETTINGS_KISS_MOD_MASK		0xE0u
++#define SETTINGS_KISS_MOD_SHIFT		5
++#define SETTINGS_KISS_SPEED_HI		0x08u	// sound_flags bit 3: speed bit 2 (reserved in settings-store.md)
+ #define SETTINGS_NET_KISS_IL2P		0x40u	// the KISS TNC uses IL2P framing/FEC, not AX.25 HDLC
+ #define SETTINGS_NET_KISS_FX25		0x80u	// the KISS TNC uses FX.25 framing/FEC
+ #define SETTINGS_NET_KISS_FEC		0xC0u	// both FEC bits: 0 = AX.25, 0x40 = IL2P, 0x80 = FX.25,
+@@ -484,18 +488,18 @@
+ 	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
+ 				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
+ }
+-// KISS modem speed: 0 = 1200, 1 = 2400, 2 = 4800, 3 = 9600, 4 = 19200 (bit 2 in kiss_flags)
++// KISS modem speed: 0 = 1200, 1 = 2400, 2 = 4800, 3 = 9600, 4 = 19200 (bit 2 in sound_flags bit 3)
+ static inline uint8_t settings_kiss_speed(const settings_t *s)
+ {
+ 	return (uint8_t)(((s->net_flags & SETTINGS_NET_KISS_SPEED) >> SETTINGS_NET_KISS_SPEED_SHIFT) |
+-			 ((s->kiss_flags & SETTINGS_KISS_FLAG_SPEED_HI) << 2));
++			 ((s->sound_flags & SETTINGS_KISS_SPEED_HI) << 1));
+ }
+ static inline void settings_set_kiss_speed(settings_t *s, uint8_t speed)
+ {
+ 	s->net_flags = (uint8_t)((s->net_flags & ~SETTINGS_NET_KISS_SPEED) |
+ 				 ((speed & 3u) << SETTINGS_NET_KISS_SPEED_SHIFT));
+-	s->kiss_flags = (uint8_t)((s->kiss_flags & ~SETTINGS_KISS_FLAG_SPEED_HI) |
+-				  ((speed >> 2) & SETTINGS_KISS_FLAG_SPEED_HI));
++	s->sound_flags = (uint8_t)((s->sound_flags & ~SETTINGS_KISS_SPEED_HI) |
++				   ((speed & 4u) << 1));
+ }
+ // KISS FEC: 0 = plain AX.25, 1 = FX.25, 2 = IL2P, 3 = IL2P+CRC
+ static inline uint8_t settings_kiss_fec(const settings_t *s)
+@@ -525,7 +529,7 @@
+ static inline uint8_t settings_kiss_mod(const settings_t *s)
+ {
+ 	uint8_t speed = settings_kiss_speed(s);
+-	uint8_t mod = s->kiss_mod;
++	uint8_t mod = (uint8_t)((s->home_flags & SETTINGS_KISS_MOD_MASK) >> SETTINGS_KISS_MOD_SHIFT);
+ 	if (speed == SETTINGS_KISS_SPEED_1200)
+ 		return SETTINGS_KISS_MOD_AFSK;
+ 	if (speed == SETTINGS_KISS_SPEED_2400)
+@@ -563,7 +567,11 @@
+ }
+ static inline void settings_set_kiss_mod(settings_t *s, uint8_t mod)
+ {
+-	s->kiss_mod = mod < SETTINGS_KISS_MOD_COUNT ? mod : SETTINGS_KISS_MOD_AFSK;
++	if (mod >= SETTINGS_KISS_MOD_COUNT) {
++		mod = SETTINGS_KISS_MOD_AFSK;
++	}
++	s->home_flags = (uint8_t)((s->home_flags & ~SETTINGS_KISS_MOD_MASK) |
++				  ((mod << SETTINGS_KISS_MOD_SHIFT) & SETTINGS_KISS_MOD_MASK));
+ }
+ // settings_t.rs_flags
+ #define SETTINGS_RS_ROGER_BEEP		0x01u
+diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
+--- a/platform/hrc7000/hrc_afsk.c
++++ b/platform/hrc7000/hrc_afsk.c
+@@ -251,7 +251,6 @@
+ {
+ 	return route(on);
+ }
+-}
+ 
+ // Start the timer and push the first chunks. The modulator is already initialized.
+ static bool arm(uint8_t level)
+diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
+--- a/core/aprs/aprs_int.h
++++ b/core/aprs/aprs_int.h
+@@ -109,11 +109,17 @@
+ 	aprs_msg_t msgs[APRS_MESSAGES];
+ 	uint8_t nmsg;
+ 	aprs_dedup_t dedup_gate, dedup_digi, dedup_is;
+-	afsk_demod_t demod;
+-	psk_demod_t psk;		// PSK receive: QPSK-A/B and 8PSK
+-	gfsk_demod_t gfsk;	// 4800/9600 GFSK receive
++	// Only one receive demodulator runs at a time (the active one is chosen by rx_mod); share its state so
++	// the four modems do not each reserve their own RAM.
++	union {
++		afsk_demod_t demod;
++		psk_demod_t psk;	// PSK receive: QPSK-A/B and 8PSK
++		gfsk_demod_t gfsk;	// 4800/9600 GFSK receive
++#if CONFIG_KISS_C4FSK
++		c4fsk_rx_t c4fsk;	// C4FSK 9600/19200 receive
++#endif
++	};
+ #if CONFIG_KISS_C4FSK
+-	c4fsk_rx_t c4fsk;	// C4FSK 9600/19200 receive
+ 	uint32_t c4_pre_hits;	// its decoder's preamble counter, for DCD
+ #endif
+ 	hdlc_dec_t psk_hdlc;		// PSK/GFSK without IL2P: the bits through HDLC
+diff --git a/docs/spec/settings-store.md b/docs/spec/settings-store.md
+--- a/docs/spec/settings-store.md
++++ b/docs/spec/settings-store.md
+@@ -182,6 +182,7 @@
+ | Digital RX level | Page 1 uses the former `reserved_ui` byte as `digital_rx_trim`, 0 for the original level, 1–3 for attenuation, 4–5 for boost in 6 dB steps, 6 for Auto up (a gain for quiet voices) or 7 for Auto level (a gain that levels every talker). An older record or an unknown value keeps the original level, so a firmware without Auto reads 6 and 7 as 0 dB. |
+ | talk permit style | The appended `rs_permit_style` byte lets the owner pick a chirp or three beeps across modes. Zero keeps each mode's original behavior. The existing flags still store talk-permit enable and FM roger beep. |
+ | visual style | Page 1: `classic_style` uses the first byte reserved after the VFO digital settings. Zero uses the build's default style. One uses RadioFoundry styling and boot artwork. Two uses the centered Home layout with RadioFoundry boot artwork. The appended byte `home_name_first` is 1 for a larger channel name on Pink Home, 0 for the default frequency emphasis. Older records read 0. |
++| KISS TNC | `home_flags` bits 5..7 hold the KISS modulation (`SETTINGS_KISS_MOD_*`) and `sound_flags` bit 3 the KISS speed's bit 2 (19200); 0 in older records keeps the legacy AFSK/default modulation and speed. These spare bits replaced the `reserved_airband` bytes the fork's KISS fields first used, now taken by `utc_quarters` and `lora_uncompressed` (`kiss-tnc.md`). |
+ 
+ All of these are still layout 1: they were appended before any firmware with the settings store shipped. Page 0
+ is full: its later fields went into reserved bytes where 0 already meant

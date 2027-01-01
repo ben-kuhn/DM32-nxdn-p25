@@ -1,4 +1,5 @@
 diff --git a/tools/languages/prepare.py b/tools/languages/prepare.py
+index 7c6d23e..360ae24 100644
 --- a/tools/languages/prepare.py
 +++ b/tools/languages/prepare.py
 @@ -1,6 +1,7 @@
@@ -9,7 +10,7 @@ diff --git a/tools/languages/prepare.py b/tools/languages/prepare.py
  from pathlib import Path
  import subprocess
  import sys
-@@ -46,6 +47,11 @@
+@@ -63,11 +64,20 @@ def prepare(root, work, base, jobs):
                  return run(*command, cwd=cwd)
          upstream.run = before_make
          saved = sys.argv
@@ -19,9 +20,7 @@ diff --git a/tools/languages/prepare.py b/tools/languages/prepare.py
 +        if board == 'dm32' and base['variant'] != 'full':
 +            os.environ['NO_KISS'] = '1'
          try:
-             sys.argv = [str(upstream.__file__),'--tree',str(tree),'--jobs',str(jobs)]
-             if board == 'dm36':
-@@ -55,6 +61,10 @@
+             sys.argv = [str(upstream.__file__), '--tree', str(tree), '--jobs', str(jobs), *firmware_options(base)]
              upstream.main()
          finally:
              sys.argv = saved

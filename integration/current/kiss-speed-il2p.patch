@@ -105,10 +105,10 @@ index eba058d..f586734 100644
  static void aprs_listen_route(bool on)
  {
 diff --git a/boards/dm32/board.c b/boards/dm32/board.c
-index b79365e..f9e3d23 100644
+index 3667418..8f44c52 100644
 --- a/boards/dm32/board.c
 +++ b/boards/dm32/board.c
-@@ -140,6 +140,7 @@ const board_t board = {
+@@ -143,6 +143,7 @@ const board_t board = {
  	.vocoder = &hrc_vocoder,
  #if CONFIG_DMR_REPLAY
  	.dmr_replay = dmr_replay,
@@ -117,9 +117,10 @@ index b79365e..f9e3d23 100644
  #if CONFIG_AIR
  	.air = &hrc_air,		// the physical layer and the receive copy (modem-hrc7000.md 10)
 diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
+index 30ab0d6..c7f4bf7 100644
 --- a/boards/dm32/freertos_board.h
 +++ b/boards/dm32/freertos_board.h
-@@ -35,4 +35,35 @@
+@@ -31,4 +31,35 @@
  #define UI_TASK_STACK_WORDS	688
  #endif
  
@@ -156,16 +157,20 @@ diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
 +
  #endif
 diff --git a/boards/dm32/radio_dm32.c b/boards/dm32/radio_dm32.c
-index b95b16c..33d6ef5 100644
+index e4a484c..377175b 100644
 --- a/boards/dm32/radio_dm32.c
 +++ b/boards/dm32/radio_dm32.c
-@@ -451,18 +451,19 @@ static subtone_t frequency_copy_tone(bool start)
+@@ -592,6 +592,7 @@ static subtone_t frequency_copy_tone(bool start)
  
  #if CONFIG_APRS_AFSK
  static bool afsk_tx_route(bool on);
 +static void aprs_tx_flat(bool on);
  #endif
  #if CONFIG_APRS_AFSK || CONFIG_CW
+ // AIS takes the FM discriminator itself at 32 kHz, with the speaker quiet: the modem's audio clock four times faster and
+@@ -630,16 +631,16 @@ static bool data_profile(uint32_t rate, bool flat)
+ }
+ 
  static void aprs_listen_route(bool on);
 +static void aprs_rx_flat(bool on);
  
@@ -178,6 +183,7 @@ index b95b16c..33d6ef5 100644
 +// so the tones leave flat without a per-tone gain; PSK and GFSK use the TX RAM source to avoid the FIFO high-pass.
  static const hrc_afsk_board_t afsk_board = {
 -	.listen = aprs_listen_route,
+ 	.data_profile = data_profile,
 +	.listen = aprs_listen_route, .rx_flat = aprs_rx_flat,
  #if CONFIG_APRS_AFSK
 -	.tx_route = afsk_tx_route, .amp_per_level = 9, .mark_q12 = 6129,
@@ -185,7 +191,7 @@ index b95b16c..33d6ef5 100644
  #endif
  };
  #endif
-@@ -950,6 +951,62 @@ static void speaker_source(void)
+@@ -1134,6 +1135,62 @@ static void speaker_source(void)
  }
  
  #if CONFIG_APRS_AFSK || CONFIG_CW
@@ -249,10 +255,10 @@ index b95b16c..33d6ef5 100644
  static void aprs_listen_route(bool on)
  {
 diff --git a/core/aprs/afsk.c b/core/aprs/afsk.c
-index db0c5bc..2cc1a1a 100644
+index 2d40601..fd27da1 100644
 --- a/core/aprs/afsk.c
 +++ b/core/aprs/afsk.c
-@@ -69,6 +69,28 @@ size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t
+@@ -80,6 +80,28 @@ size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t
  	return n;
  }
  
@@ -281,7 +287,7 @@ index db0c5bc..2cc1a1a 100644
  // Hysteresis on the normalized difference, in 1/256 (13 = 0.05)
  // The high passed path's corner, two first-order stages. A one-bit correlator is short and its passband wide, so
  // audio under the tones (a receiver's hum, sub-audible tone residue) leaks into the mark correlator. A radio heard
-@@ -117,6 +139,16 @@ bool afsk_demod_init(afsk_demod_t *d, uint32_t rate, afsk_frame_fn fn, void *ctx
+@@ -128,6 +150,16 @@ bool afsk_demod_init(afsk_demod_t *d, uint32_t rate, afsk_frame_fn fn, void *ctx
  	return true;
  }
  
@@ -298,7 +304,7 @@ index db0c5bc..2cc1a1a 100644
  // |(i, q)| within about 3 %: max(M, 7/8 M + 1/2 m) of the larger and smaller part
  static uint32_t mag(int32_t i, int32_t q)
  {
-@@ -181,9 +213,14 @@ static void path_sample(afsk_demod_t *d, afsk_path_t *p, int32_t x, int32_t cm,
+@@ -192,9 +224,14 @@ static void path_sample(afsk_demod_t *d, afsk_path_t *p, int32_t x, int32_t cm,
  		if (p == &d->path[0]) {
  			d->bits++;
  		}
@@ -316,7 +322,7 @@ index db0c5bc..2cc1a1a 100644
  		}
  	}
  	if (mark != p->last_mark) {
-@@ -202,6 +239,11 @@ static void sample(afsk_demod_t *d, int16_t s)
+@@ -213,6 +250,11 @@ static void sample(afsk_demod_t *d, int16_t s)
  	d->ph_space += d->inc_space;
  	d->samples++;
  	path_sample(d, &d->path[0], s, cm, sm, cs, ss);
@@ -329,10 +335,10 @@ index db0c5bc..2cc1a1a 100644
  	int32_t x = s;
  	for (int k = 0; k < 2; k++) {
 diff --git a/core/aprs/afsk.h b/core/aprs/afsk.h
-index 1de92ec..6ddc469 100644
+index 7b510cd..6a2bec8 100644
 --- a/core/aprs/afsk.h
 +++ b/core/aprs/afsk.h
-@@ -41,6 +41,9 @@ size_t afsk_mod(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp
+@@ -43,6 +43,9 @@ size_t afsk_mod(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp
  // The same with other tones at 1200 baud (MDC-1200: mark 1200 Hz, space 1800 Hz). afsk_mod is this with Bell 202's
  size_t afsk_mod_fsk(afsk_mod_t *m, const uint8_t *tones, uint32_t nbits, int16_t amp, uint16_t mark_hz,
  		    uint16_t space_hz, int16_t *out, size_t max);
@@ -342,7 +348,7 @@ index 1de92ec..6ddc469 100644
  
  // A frame the demodulator found (FCS good): bytes without the FCS
  typedef void (*afsk_frame_fn)(const uint8_t *frame, size_t n, void *ctx);
-@@ -72,12 +75,17 @@ typedef struct {
+@@ -74,12 +77,17 @@ typedef struct {
  	uint32_t last_at;		// sample count when it was delivered
  	afsk_frame_fn fn;
  	void *ctx;
@@ -361,7 +367,7 @@ index 1de92ec..6ddc469 100644
  // The HDLC decoders' frames with a bad FCS and aborts, summed over the paths
  uint32_t afsk_demod_fcs_errors(const afsk_demod_t *d);
 diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
-index a0fa659..9ba8146 100644
+index e8420af..e2cfc61 100644
 --- a/core/aprs/aprs.c
 +++ b/core/aprs/aprs.c
 @@ -45,6 +45,11 @@ void aprs_cfg_default(aprs_cfg_t *c)
@@ -376,7 +382,7 @@ index a0fa659..9ba8146 100644
  	if (s->aprs_stored != 1) {
  		return;
  	}
-@@ -54,7 +59,6 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
+@@ -57,7 +62,6 @@ static void cfg_from_settings(const settings_t *s, aprs_cfg_t *c)
  	c->compressed = (f & SETTINGS_APRS_COMPRESSED) != 0;
  	c->after_ptt = (f & SETTINGS_APRS_AFTER_PTT) != 0;
  	c->boot = (f & SETTINGS_APRS_BOOT) != 0;
@@ -384,9 +390,9 @@ index a0fa659..9ba8146 100644
  	c->narrow = (f & SETTINGS_APRS_NARROW) != 0;
  	c->rx_on = (f & SETTINGS_APRS_RX) != 0;
  	c->rx_mute = (f2 & SETTINGS_APRS2_RX_MUTE) != 0;
-@@ -92,6 +96,9 @@ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
- {
- 	position_cfg_store(s);
+@@ -97,6 +101,9 @@ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
+ 	s->lora_uncompressed = (s->lora_uncompressed & ~14u) | (c->advertise_voice ? 2u : 0u) |
+ 		(c->omit_altitude ? 4u : 0u) | (c->rx_auto_tune ? 8u : 0u);
  	settings_set_kiss_tnc(s, c->kiss);	// Tools > KISS on USB (settings_t.net_flags)
 +	settings_set_kiss_speed(s, c->kiss_speed);
 +	settings_set_kiss_mod(s, c->kiss_mod);
@@ -395,10 +401,10 @@ index a0fa659..9ba8146 100644
  				  (c->compressed ? SETTINGS_APRS_COMPRESSED : 0) |
  				  (c->after_ptt ? SETTINGS_APRS_AFTER_PTT : 0) | (c->boot ? SETTINGS_APRS_BOOT : 0) |
 diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
-index cd7580c..d821b34 100644
+index 6b0355f..3516e66 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
-@@ -66,6 +66,9 @@ typedef struct {
+@@ -70,6 +70,9 @@ typedef struct {
  	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
  	uint32_t dmr_dst;	// destination ID (private call)
  	bool kiss;		// the transparent KISS TNC is on (Tools > KISS on USB; settings_t.net_flags)
@@ -408,7 +414,7 @@ index cd7580c..d821b34 100644
  	bool to_is;		// our beacons to APRS-IS through the host helper
  	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
  	bool rx_mute;		// silence the speaker on that frequency
-@@ -179,12 +182,14 @@ typedef struct {
+@@ -188,12 +191,14 @@ typedef struct {
  	const uint8_t *tones;
  	uint16_t nbits;
  	bool kiss;
@@ -425,7 +431,7 @@ index cd7580c..d821b34 100644
  // The tone buffer of an RF job, lent while no job has it (the radio is not on an APRS transmission: aprs_rf_take
  // fills it, and the job's end frees it): a few bytes of tones for another signaling burst, without their own RAM
 diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
-index bdb30ad..106bf1d 100644
+index 6193ac8..c0f4630 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
 @@ -14,11 +14,20 @@
@@ -457,7 +463,7 @@ index bdb30ad..106bf1d 100644
  #define MSG_RETRY_MS	30000u		// message retries at 30, 60, 120 s
  #define MSG_DUP_MS	30000u
  #define IDENT_CHECK_MS	5000u
-@@ -328,7 +336,8 @@ static uint8_t rf_block(void)
+@@ -336,7 +344,8 @@ static uint8_t rf_block(void)
  }
  
  
@@ -467,7 +473,7 @@ index bdb30ad..106bf1d 100644
  static uint8_t pool_alloc(void)
  {
  	for (uint8_t i = 0; i < FRAME_POOL; i++) {
-@@ -413,6 +422,14 @@ static bool queue_frame(uint8_t kind, const char *path, const char *info, size_t
+@@ -421,6 +430,14 @@ static bool queue_frame(uint8_t kind, const char *path, const char *info, size_t
  // Raw frame (digipeated, from the host) into the TX queue (lock held)
  static bool queue_raw(uint8_t kind, const uint8_t *frame, size_t n)
  {
@@ -482,7 +488,7 @@ index bdb30ad..106bf1d 100644
  	if (n > AX25_FRAME_MAX) {
  		return false;
  	}
-@@ -455,6 +472,15 @@ static void host_emit_any(uint8_t type, const uint8_t *data, size_t n, bool only
+@@ -463,6 +480,15 @@ static void host_emit_any(uint8_t type, const uint8_t *data, size_t n, bool only
  	if (only_tnc && !aprs_s.cfg.kiss) {
  		return;
  	}
@@ -498,7 +504,7 @@ index bdb30ad..106bf1d 100644
  	if (n + 1u > FRAME_BYTES) {
  		aprs_s.v.host_dropped++;
  		return;
-@@ -605,11 +631,86 @@ void aprs_ax25_init(uint32_t now_ms)
+@@ -615,11 +641,86 @@ void aprs_ax25_init(uint32_t now_ms)
  	aprs_s.out_pos = 0;
  	aprs_s.out_esc = 0;
  	aprs_s.taken = 0;
@@ -585,7 +591,7 @@ index bdb30ad..106bf1d 100644
  	if (codeplug_serial() != aprs_s.cp_serial || now_ms - aprs_s.ident_ms >= IDENT_CHECK_MS * 12u) {
  		aprs_ax25_identity();
  	}
-@@ -945,6 +1046,40 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
+@@ -1057,6 +1158,40 @@ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
  	aprs_rx_frame(frame, n, aprs_s.now);
  }
  
@@ -626,7 +632,7 @@ index bdb30ad..106bf1d 100644
  #if CONFIG_DUAL_WATCH
  #define RX_PACKET_GAP_MS	75u	// bridge a board audio half and the radio poll, and cover closing flags
  #define RX_PACKET_MAX_MS	3000u	// a maximum stuffed AX.25 frame takes under 2.65 s at 1200 baud
-@@ -1013,9 +1148,14 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
+@@ -1125,9 +1260,14 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
  			aprs_s.rx_peak = m;
  		}
  	}
@@ -643,7 +649,7 @@ index bdb30ad..106bf1d 100644
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
  			if (!aprs_s.rx_packet_seen || now_ms - aprs_s.rx_packet_last_ms >= RX_PACKET_GAP_MS) {
  				aprs_s.rx_packet_ms = now_ms;
-@@ -1059,6 +1199,8 @@ void aprs_rx_stop(void)
+@@ -1171,6 +1311,8 @@ void aprs_rx_stop(void)
  	if (!aprs_s.rx_running)
  		return;
  	if (rx_by_board()) {
@@ -652,7 +658,7 @@ index bdb30ad..106bf1d 100644
  		if (board.afsk->rx_stop != NULL)
  			board.afsk->rx_stop();
  	} else {
-@@ -1078,10 +1220,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1190,10 +1332,22 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  	bool own = rx_by_board();
  	bool sonde = !aprs_s.cfg.kiss && r->sonde_rx && r->fm_rx && r->rx_hz >= 400150000u && r->rx_hz <= 406000000u &&
  		     (own ? h->rx_rate_hz == 8000u : rx_by_stream());
@@ -676,7 +682,7 @@ index bdb30ad..106bf1d 100644
  	    (sonde && aprs_s.sonde_hz != r->rx_hz)))
  		aprs_rx_stop();
  	if (!want) {
-@@ -1098,7 +1252,31 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1210,7 +1364,31 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  			aprs_s.scope_count = 0;
  			UNLOCK();
  		}
@@ -709,7 +715,7 @@ index bdb30ad..106bf1d 100644
  		if (aprs_s.rx_running && own) {
  			aprs_s.rx_running = h->rx_start();
  			aprs_s.rx_retry_wait = !aprs_s.rx_running;
-@@ -1114,6 +1292,10 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
+@@ -1226,6 +1404,10 @@ void aprs_ax25_rx_service(const aprs_radio_t *r, uint32_t now_ms)
  		UNLOCK();
  	}
  	if (aprs_s.rx_running) {
@@ -720,7 +726,7 @@ index bdb30ad..106bf1d 100644
  		uint16_t n = (uint16_t)(sizeof(aprs_s.rxbuf) / sizeof(aprs_s.rxbuf[0]));
  		uint16_t k;
  		while ((k = own ? h->rx_read(aprs_s.rxbuf, n) : (uint16_t)audio_mux_aprs_read(aprs_s.rxbuf, n)) != 0) {
-@@ -1191,8 +1373,10 @@ bool aprs_rx_listening(void)
+@@ -1303,8 +1485,10 @@ bool aprs_rx_listening(void)
  bool aprs_rf_pending(void)
  {
  	LOCK();
@@ -733,7 +739,7 @@ index bdb30ad..106bf1d 100644
  	UNLOCK();
  	return p;
  }
-@@ -1206,38 +1390,198 @@ uint8_t *aprs_rf_scratch(void)
+@@ -1318,38 +1502,198 @@ uint8_t *aprs_rf_scratch(void)
  }
  #endif
  
@@ -948,7 +954,7 @@ index bdb30ad..106bf1d 100644
  			n++;
  		}
  		if (n > 0 || flags <= MIN_FLAGS) {
-@@ -1246,24 +1590,45 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
+@@ -1358,24 +1702,45 @@ bool aprs_rf_take(aprs_rf_job_t *job, uint32_t now_ms)
  		flags = MIN_FLAGS;	// a long preamble and a long frame: shorten the preamble
  	}
  	if (n == 0) {
@@ -1002,7 +1008,7 @@ index bdb30ad..106bf1d 100644
  	aprs_s.v.rf_active = true;
  	aprs_changed();
  	UNLOCK();
-@@ -1274,37 +1639,57 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
+@@ -1386,37 +1751,57 @@ void aprs_rf_done(aprs_rf_result_t r, uint32_t now_ms)
  {
  	LOCK();
  	aprs_s.now = now_ms;
@@ -1085,7 +1091,7 @@ index bdb30ad..106bf1d 100644
  	aprs_s.v.rf_active = false;
  	aprs_changed();
  	UNLOCK();
-@@ -1542,7 +1927,7 @@ void aprs_host_param(uint8_t cmd, uint8_t value)
+@@ -1665,7 +2050,7 @@ void aprs_host_param(uint8_t cmd, uint8_t value)
  		case KISS_CMD_TXDELAY: aprs_s.tnc_txdelay = value; break;
  		case KISS_CMD_PERSIST: aprs_s.tnc_persist = value; break;
  		case KISS_CMD_SLOTTIME: aprs_s.tnc_slot_ms = value != 0 ? (uint16_t)value * 10u : 10u; break;
@@ -1094,7 +1100,7 @@ index bdb30ad..106bf1d 100644
  		case KISS_CMD_FULLDUPLEX: aprs_s.tnc_fullduplex = value != 0; break;
  		default: break;
  		}
-@@ -1581,6 +1966,12 @@ void aprs_host_output_reset(void)
+@@ -1704,6 +2089,12 @@ void aprs_host_output_reset(void)
  	}
  	aprs_s.out_pos = 0;
  	aprs_s.out_esc = 0;
@@ -1107,7 +1113,7 @@ index bdb30ad..106bf1d 100644
  	UNLOCK();
  }
  
-@@ -1588,6 +1979,49 @@ size_t aprs_host_output(uint8_t *out, size_t max)
+@@ -1711,6 +2102,49 @@ size_t aprs_host_output(uint8_t *out, size_t max)
  {
  	LOCK();
  	size_t n = 0;
@@ -1158,7 +1164,7 @@ index bdb30ad..106bf1d 100644
  		if (aprs_s.out_slot == 0xFFu) {
  			if (aprs_s.rx_count == 0) {
 diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
-index 0d92ab8..e3dc931 100644
+index 91a8f39..858233f 100644
 --- a/core/aprs/aprs_int.h
 +++ b/core/aprs/aprs_int.h
 @@ -15,13 +15,18 @@
@@ -1204,7 +1210,7 @@ index 0d92ab8..e3dc931 100644
  	struct {
  		bool active;
  		char to[AX25_CALL_LEN + 4];
-@@ -86,6 +102,11 @@ typedef struct {
+@@ -93,6 +109,11 @@ typedef struct {
  	uint8_t nmsg;
  	aprs_dedup_t dedup_gate, dedup_digi, dedup_is;
  	afsk_demod_t demod;
@@ -4213,7 +4219,7 @@ index c12fa47..538f427 100644
  void kiss_tcp_view(dl_text_t *t);
  #endif
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
-index fc0c3fe..95563e7 100644
+index 71e0443..851db9b 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
 @@ -12,6 +12,7 @@
@@ -4224,7 +4230,7 @@ index fc0c3fe..95563e7 100644
  #include "hal_dtmf.h"
  #include "codeplug/codeplug_modes.h"	// channel kinds (docs/spec/channel-modes.md): parked channels, in every build
  #include "codeplug/codeplug_tag.h"	// CODEPLUG_SYSTEM_NONE
-@@ -6884,9 +6885,9 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
+@@ -6994,9 +6995,9 @@ void radio_sm_shown_view(const radio_sm_t *sm, radio_view_t *v) { (void)sm; (voi
  // data, TX allowed. Any user action (PTT, a request) cuts it short and the engine tries again later.
  
  #define APRS_SETTLE_MS		50	// the receiver settles on the frequency before the first carrier check
@@ -4236,7 +4242,7 @@ index fc0c3fe..95563e7 100644
  
  static bool aprs_can_start(const radio_sm_t *sm)
  {
-@@ -6959,13 +6960,10 @@ static bool aprs_can_start(const radio_sm_t *sm)
+@@ -7069,13 +7070,10 @@ static bool aprs_can_start(const radio_sm_t *sm)
  	return true;
  }
  
@@ -4252,7 +4258,7 @@ index fc0c3fe..95563e7 100644
  	if (phase == APRS_RF_SEND) {
  		board.afsk->tx_stop();
  	}
-@@ -6976,7 +6974,11 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
+@@ -7086,7 +7084,11 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
  	sm->aprs_phase = APRS_RF_OFF;
  	sm->view.state = RS_IDLE;
  	sm->view.aprs_tx = false;
@@ -4265,7 +4271,7 @@ index fc0c3fe..95563e7 100644
  	if (sm->aprs_job.kiss && sm->view.ch.mode == RADIO_MODE_FM) {
  		// A KISS transmission used the current FM channel. Restore its receiver directly: a full tune() after every
  		// frame leaves the receiver deaf through the peer's immediate ACK, which stalls connected-mode transfers.
-@@ -6999,6 +7001,17 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
+@@ -7109,6 +7111,17 @@ static void aprs_rf_end(radio_sm_t *sm, aprs_rf_result_t r, uint32_t now_ms)
  #endif
  }
  
@@ -4283,7 +4289,7 @@ index fc0c3fe..95563e7 100644
  static void aprs_rf_abort(radio_sm_t *sm, uint32_t now_ms)
  {
  	aprs_rf_end(sm, APRS_RF_ABORTED, now_ms);
-@@ -7007,7 +7020,7 @@ static void aprs_rf_abort(radio_sm_t *sm, uint32_t now_ms)
+@@ -7117,7 +7130,7 @@ static void aprs_rf_abort(radio_sm_t *sm, uint32_t now_ms)
  static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
  {
  	static const subtone_t none = { TONE_NONE, 0 };
@@ -4292,7 +4298,7 @@ index fc0c3fe..95563e7 100644
  		return;
  	}
  #if CONFIG_APRS_RX
-@@ -7040,31 +7053,64 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
+@@ -7150,31 +7163,64 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
  	changed(sm);
  }
  
@@ -4370,7 +4376,7 @@ index fc0c3fe..95563e7 100644
  		}
  		sm->aprs_rand = sm->aprs_rand * 1103515245u + 12345u;
  		if ((sm->aprs_rand >> 24) > sm->aprs_job.persist) {
-@@ -7095,16 +7141,30 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
+@@ -7205,16 +7251,30 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		if (now_ms - sm->aprs_ms < APRS_KEYUP_MS) {
  			return;
  		}
@@ -4407,20 +4413,19 @@ index fc0c3fe..95563e7 100644
  		} else if (now_ms - sm->aprs_ms > APRS_SEND_MAX_MS) {
  			aprs_rf_end(sm, APRS_RF_TIMEOUT, now_ms);
 diff --git a/core/settings/settings.h b/core/settings/settings.h
-index bd7af61..9d85a61 100644
+index ec636ee..0a532de 100644
 --- a/core/settings/settings.h
 +++ b/core/settings/settings.h
-@@ -279,7 +279,8 @@ typedef struct {
- 	int8_t digital_bass_db, digital_treble_db; // previously zero-filled padding
- 	uint8_t rs_airband_step;	// radio_settings_t.airband_step + 1, 0 = the default (25 kHz); appended
+@@ -281,6 +281,8 @@ typedef struct {
  	uint8_t rs_scan_start;	// 0 low, 1 current, 2 last, formerly zero padding
--	uint8_t reserved_airband[2];	// keeps the record free of padding (settings-store.md 3)
+ 	int8_t utc_quarters;	// local offset east of UTC in quarter hours
+ 	uint8_t lora_uncompressed;	// bits 0..3: LoRa plain, advertise voice, omit FM altitude, APRS RX auto-tune
 +	uint8_t kiss_mod;		// KISS modulation: SETTINGS_KISS_MOD_* (was reserved_airband[0]; 0 = AFSK/default)
 +	uint8_t reserved_airband;	// keeps the record free of padding (settings-store.md 3)
  } settings_t;
  
  // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
-@@ -459,6 +460,13 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
+@@ -460,6 +462,13 @@ static inline void settings_set_tones_off(settings_t *s, uint8_t off)
  #define SETTINGS_NET_PASSTHROUGH	0x02u	// the PC is the endpoint of the radio's own IP data (docs/spec/usb-network.md 5.2)
  #define SETTINGS_NET_FIXED_LINK		0x04u	// the link is a fixed private pair (net_link_ip), not 12.<ID>/32 (5.3)
  #define SETTINGS_NET_KISS_TNC		0x08u	// the transparent KISS TNC on the host port (Tools > KISS on USB)
@@ -4434,7 +4439,7 @@ index bd7af61..9d85a61 100644
  
  // The transparent KISS TNC (Tools > KISS on USB): one port, 1200 baud Bell 202 AFSK on the current FM channel. The
  // host owns AX.25; the radio only frames and modulates. Kept in net_flags so settings_t stays 460 bytes.
-@@ -468,6 +476,61 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
+@@ -469,6 +478,61 @@ static inline void settings_set_kiss_tnc(settings_t *s, bool on)
  	s->net_flags = (uint8_t)(on ? s->net_flags | SETTINGS_NET_KISS_TNC :
  				      s->net_flags & ~SETTINGS_NET_KISS_TNC);
  }
@@ -4497,18 +4502,18 @@ index bd7af61..9d85a61 100644
  #define SETTINGS_RS_ROGER_BEEP		0x01u
  #define SETTINGS_RS_TX_INHIBIT		0x02u
 diff --git a/core/ui/ui_menus.c b/core/ui/ui_menus.c
-index 0b2b9c6..6fe9ae0 100644
+index 634878e..9fd0da7 100644
 --- a/core/ui/ui_menus.c
 +++ b/core/ui/ui_menus.c
-@@ -42,6 +42,7 @@
+@@ -44,6 +44,7 @@
  #endif
  #include "dmr/dmrDataService.h"
  #include "config.h"
 +#include "settings/settings.h"
  #if CONFIG_DSTAR
  #include "dstar/dstar_codeplug.h"
- #endif
-@@ -8100,32 +8101,127 @@ static bool mixed_rx_start(void)
+ #include "dstar/radio_dstar.h"
+@@ -8315,32 +8316,127 @@ static bool mixed_rx_start(void)
  
  // ======================= KISS TNC =======================
  
@@ -4653,7 +4658,7 @@ index 0b2b9c6..6fe9ae0 100644
  	}
  }
  
-@@ -8139,7 +8235,13 @@ static const char *kiss_body(void)
+@@ -8354,7 +8450,13 @@ static const char *kiss_body(void)
  	sb_init(&b, t, sizeof t);
  	sb_str(&b, ui_svc_setting_get(UI_SET_KISS_TNC) ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off"));
  	sb_chr(&b, ' ');
@@ -4668,11 +4673,11 @@ index 0b2b9c6..6fe9ae0 100644
  	sb_str(&b, tr(TRX(CHAN_LABEL_RX, "RX")));
  	sb_chr(&b, ' ');
 diff --git a/core/ui/ui_svc.h b/core/ui/ui_svc.h
-index a91a4f0..783e733 100644
+index 12452a0..0caf3a8 100644
 --- a/core/ui/ui_svc.h
 +++ b/core/ui/ui_svc.h
-@@ -526,6 +526,7 @@ typedef enum {
- 	UI_SET_ALIAS_FORMAT,
+@@ -535,6 +535,7 @@ typedef enum {
+ 	UI_SET_UTC_OFFSET,
  	// Tools > KISS on USB: the transparent KISS TNC on the host port (settings_t.net_flags)
  	UI_SET_KISS_TNC,
 +	UI_SET_KISS_SPEED, UI_SET_KISS_MOD, UI_SET_KISS_FEC,
@@ -4680,10 +4685,10 @@ index a91a4f0..783e733 100644
  } ui_setting_t;
  
 diff --git a/core/ui/ui_svc_storage.c b/core/ui/ui_svc_storage.c
-index 39fe969..77e8fe1 100644
+index 40149dd..372d9e0 100644
 --- a/core/ui/ui_svc_storage.c
 +++ b/core/ui/ui_svc_storage.c
-@@ -342,6 +342,15 @@ int32_t ui_svc_setting_get(uint8_t id)
+@@ -369,6 +369,15 @@ int32_t ui_svc_setting_get(uint8_t id)
  	case UI_SET_KISS_TNC:
  		settings_read(&st);
  		return settings_kiss_tnc(&st);
@@ -4699,7 +4704,7 @@ index 39fe969..77e8fe1 100644
  #if CONFIG_DMR_REPLAY
  	case UI_SET_DMR_REPLAY:
  		return ui_svc_view.dmr.replay_enabled;
-@@ -641,6 +650,25 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
+@@ -682,6 +691,25 @@ bool ui_svc_setting_set(uint8_t id, int32_t value)
  		settings_end(hal_millis());
  		radio_req_reload();	// the radio task rereads the APRS/TNC configuration
  		return true;
@@ -4739,10 +4744,10 @@ index 1e69d13..7542aa3 100644
  | APRS receive: demodulator, station list, digipeater | `APRS_RX` | 8,892 | — | DM-1701: FM receive audio on the I2S stream, squelch gated ([aprs](spec/aprs.md) 5.3). MD-380: not written |
  | GPS screen: sky plot, signal bars, grid locator (Tools > Position) | `GPS_SKY` | — | 5,244 | Needs GPS. 176 B of RAM. MD-380 measured 2026-10-29 (LTO) |
 diff --git a/docs/spec/aprs.md b/docs/spec/aprs.md
-index d020520..f7267c7 100644
+index 1b46b95..02ed625 100644
 --- a/docs/spec/aprs.md
 +++ b/docs/spec/aprs.md
-@@ -179,11 +179,14 @@ on RF for the iGate rules (section 9.1).
+@@ -180,11 +180,14 @@ on RF for the iGate rules (section 9.1).
  The radio core keys the transmitter in FM, then the board switches the tone at each symbol boundary (a timer at the
  baud rate), with phase continuity where the hardware allows, and keeps the RTOS out of its symbol interrupt. While
  AFSK runs, the radio core leaves the transmitter alone (`status()` returns its cached reading). The level (0-100, 50
@@ -4762,7 +4767,7 @@ index d020520..f7267c7 100644
  section 1).
  
  ### 5.3 Receive
-@@ -192,7 +195,8 @@ Received FM audio comes from one of two places (`aprs.c`, `rx_service`):
+@@ -193,7 +196,8 @@ Received FM audio comes from one of two places (`aprs.c`, `rx_service`):
  
  1. The board's own AFSK receive path: `hal_afsk_t.rx_start`, `rx_read`, `rx_stop` at `rx_rate_hz`. The HR_C7000 boards
     have one (shared `hrc_afsk`): the modem's FM receive audio at 8 kHz, not squelch gated
@@ -4772,7 +4777,7 @@ index d020520..f7267c7 100644
     speaker plays FM through the HR_C7000 instead of straight from the RF chip.
  2. Otherwise FM receive audio on the board's PCM stream, when its audio tap has `AUDIO_TAP_FM_RX` (`hal_audio_tap.h`):
     8 kHz, de-emphasized, squelch gated. An HR_C6000 puts it on I2S; that stream exists only while the FM
-@@ -362,8 +366,9 @@ radio core into the station list).
+@@ -363,8 +367,9 @@ radio core into the station list).
  ## 9. Host port: KISS TNC
  
  The KISS TNC is its own host-port feature, **Tools > KISS on USB**, not an APRS setting: it opens a screen with the
@@ -5054,10 +5059,10 @@ index 09a2e6a..b640b0e 100644
    (MMDVM SFR).
  - USB network mode: the radio is a USB network adapter and routes IP over DMR. On that link it serves a status page,
 diff --git a/docs/user/13-aprs.md b/docs/user/13-aprs.md
-index f917521..e4bd63d 100644
+index 5e74b5c..15b65aa 100644
 --- a/docs/user/13-aprs.md
 +++ b/docs/user/13-aprs.md
-@@ -175,9 +175,9 @@ as the receiver sends them. Check **Sky** to see which satellite systems the rec
+@@ -183,9 +183,9 @@ as the receiver sends them. Check **Sky** to see which satellite systems the rec
  
  ## With a computer (KISS and iGate)
  
@@ -5084,7 +5089,7 @@ index ba4edad..b4bca2a 100644
  
  ### APRS-IS from the radio
 diff --git a/drivers/rf/fd6818/fd6818.h b/drivers/rf/fd6818/fd6818.h
-index 4cfd076..01b1c59 100644
+index 4d46e1b..38480af 100644
 --- a/drivers/rf/fd6818/fd6818.h
 +++ b/drivers/rf/fd6818/fd6818.h
 @@ -100,6 +100,7 @@ typedef struct {
@@ -5095,7 +5100,7 @@ index 4cfd076..01b1c59 100644
  #define FD6818_REG_AF		0x47	// AF output: 0x6042 = muted in FM, FD6818_AF_FM / FD6818_AF_AM below
  #define FD6818_REG_VOLUME	0x48
  #define FD6818_REG_AM_4A	0x4A	// FD6818_AM_4A in AM, else the variant's init word (if any); meaning not known
-@@ -129,6 +130,8 @@ typedef struct {
+@@ -137,6 +138,8 @@ typedef struct {
  // write (checked on the radio). FD6818_AF_AM is the radio's own air band word (hardware-dm32.md 8.7)
  #define FD6818_AF_FM		0x0140u
  #define FD6818_AF_AM		0x6740u
@@ -5105,7 +5110,7 @@ index 4cfd076..01b1c59 100644
  #define FD6818_AF_GAIN_AM	0x31EDu
  // The rest of the radio's own AM set-up (hardware-dm32.md 8.7): 0x13 at full gain (the top of the gain loop's table)
 diff --git a/hal/board.h b/hal/board.h
-index a01244f..cc77099 100644
+index abade83..e2cf1b0 100644
 --- a/hal/board.h
 +++ b/hal/board.h
 @@ -116,6 +116,7 @@ typedef struct {
@@ -5117,7 +5122,7 @@ index a01244f..cc77099 100644
  	// Optional: line i of a board diagnostics page (raw readings for bench checks); false past the last line
  	bool (*diag_line)(uint8_t i, char *buf, uint8_t len);
 diff --git a/hal/hal_afsk.h b/hal/hal_afsk.h
-index 140ac04..0af6e54 100644
+index 238dc3c..3920e78 100644
 --- a/hal/hal_afsk.h
 +++ b/hal/hal_afsk.h
 @@ -26,6 +26,14 @@ typedef struct {
@@ -5146,7 +5151,7 @@ index 140ac04..0af6e54 100644
  	uint16_t (*rx_read)(int16_t *buf, uint16_t max);
  	void (*rx_stop)(void);
 diff --git a/platform/hrc7000/hrc_afsk.c b/platform/hrc7000/hrc_afsk.c
-index 380e8cd..1606a8b 100644
+index e7b2e6a..08599ee 100644
 --- a/platform/hrc7000/hrc_afsk.c
 +++ b/platform/hrc7000/hrc_afsk.c
 @@ -3,12 +3,13 @@
@@ -5165,7 +5170,7 @@ index 380e8cd..1606a8b 100644
 +// source in 256-sample halves instead, which avoids the prompt FIFO's fixed high-pass response. Speaker PCM stays
 +// off both paths meanwhile (hrc_audio_pcm_hold): its chunks would land between the tones. The DTMF tone generator
 +// that makes the 1750 Hz burst would need no PCM, but its deviation field tops out near 1.5 kHz, short of APRS's
-+// 3 kHz.
++// 3 kHz; on DCS channels the hardware pair cannot be used, so its pair plays through the prompt FIFO too.
  //
  // Receive: the HR_C7000 copies its demodulated FM audio to the CPU (fm_rx_audio.c); the board's listen hook keeps the
  // receiver's audio on the HR_C7000's input. Needs the DMR glue's system interrupt (CONFIG_DMR).
@@ -5215,9 +5220,9 @@ index 380e8cd..1606a8b 100644
  static bool done;
  static uint8_t drain;
  static bool irq_set;
-@@ -52,6 +79,88 @@ static bool irq_set;
- static int16_t chunk[C7_PROMPT_CHUNK];
- static bool pending;
+@@ -57,6 +84,88 @@ static uint32_t pair_phase[2], pair_step[2];
+ static int16_t pair_gain[2];
+ #endif
  
 +// Fill at most RAM_CHUNK samples of the writable half. Generating a whole 256-sample half inside this Timer 4
 +// interrupt took over a millisecond for the QPSK RRC modulator; the 115200 UART's 16-byte receive FIFO overruns
@@ -5304,7 +5309,7 @@ index 380e8cd..1606a8b 100644
  static void fill(void)
  {
  	for (;;) {
-@@ -59,7 +168,8 @@ static void fill(void)
+@@ -70,7 +179,8 @@ static void fill(void)
  			if (done) {
  				return;
  			}
@@ -5314,7 +5319,7 @@ index 380e8cd..1606a8b 100644
  			if (n == 0) {
  				done = true;
  				return;
-@@ -82,6 +192,10 @@ static void tick(void)
+@@ -93,6 +203,10 @@ static void tick(void)
  	if (!busy) {
  		return;
  	}
@@ -5325,51 +5330,37 @@ index 380e8cd..1606a8b 100644
  	fill();
  	if (done && !pending && ++drain >= DRAIN_TICKS) {
  		hrc_timer_stop(TIMER_AFSK);
-@@ -106,24 +220,14 @@ static bool route(bool on)
- 	return true;
+@@ -132,7 +246,73 @@ static void start_stream(void)
+ 	hrc_timer_periodic(TIMER_AFSK, TICK_US);
  }
  
 -static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark, uint16_t space, uint8_t level)
 +// Start the timer and push the first chunks. The modulator is already initialized.
 +static bool arm(uint8_t level)
- {
--	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
--	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
--	    (space != AFSK_SPACE_HZ && space != 1800u)) {
--		return false;
--	}
--	if (!route(true)) {
--		return false;
--	}
--	tones = t;
--	nbits = n;
--	space_hz = space;
- 	int32_t a = (int32_t)level * hooks->amp_per_level;
++{
++	int32_t a = (int32_t)level * hooks->amp_per_level;
 +	if (ram_path) {
 +		a *= RAM_GAIN;
 +	}
- 	amp = (int16_t)(a > 32000 ? 32000 : a);
--	afsk_mod_init(&mod, 8000u);
--	if (space == AFSK_SPACE_HZ)
--		afsk_mod_mark_gain(&mod, hooks->mark_q12);	// (MDC-1200's 1800 Hz space: not measured, left alone)
- 	done = false;
- 	pending = false;
- 	drain = 0;
-@@ -132,12 +236,132 @@ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark,
- 		hrc_irq_enable(IRQ_TIMER4, true);
- 		irq_set = true;
- 	}
--	fill();
++	amp = (int16_t)(a > 32000 ? 32000 : a);
++	done = false;
++	pending = false;
++	drain = 0;
++	if (!irq_set) {
++		hrc_irq_register(IRQ_TIMER4, tick);
++		hrc_irq_enable(IRQ_TIMER4, true);
++		irq_set = true;
++	}
 +	if (ram_path) {
 +		ram_poll();
 +	} else {
 +		fill();
 +	}
- 	busy = true;
- 	hrc_timer_periodic(TIMER_AFSK, TICK_US);
- 	return true;
- }
- 
++	busy = true;
++	hrc_timer_periodic(TIMER_AFSK, TICK_US);
++	return true;
++}
++
 +// Every modem transmits on the flat FM path: clear the HR_C7000 voice band-pass (FM_BANDWIDTH b6)
 +// and pre-emphasis (b4), and let the board bypass the RF chip's TX audio filters, while a transmission
 +// runs; restore both after.
@@ -5411,26 +5402,30 @@ index 380e8cd..1606a8b 100644
 +
 +static bool tx_start_common(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark, uint16_t space,
 +			    uint8_t level, bool raw_mode)
-+{
-+	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
-+	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
-+	    (space != AFSK_SPACE_HZ && space != 1800u)) {
-+		return false;
-+	}
-+	if (!route(true)) {
-+		return false;
-+	}
+ {
+ 	// 1200 baud with the mark at 1200 Hz: Bell 202 (space 2200 Hz), or MDC-1200 (space 1800 Hz, core/mdc)
+ 	if (modem == NULL || busy || n == 0 || baud != AFSK_BAUD || mark != AFSK_MARK_HZ ||
+@@ -142,16 +322,70 @@ static bool tx_start(const uint8_t *t, uint16_t n, uint16_t baud, uint16_t mark,
+ 	if (!route(true)) {
+ 		return false;
+ 	}
 +	tx_flat(true);
-+	tones = t;
-+	nbits = n;
-+	space_hz = space;
+ 	tones = t;
+ 	nbits = n;
+ 	space_hz = space;
+-	int32_t a = (int32_t)level * hooks->amp_per_level;
+-	amp = (int16_t)(a > 32000 ? 32000 : a);
 +	raw = raw_mode;
 +	psk_mode = false;
 +	if (ram_path) {
 +		hrc7000_audio_bits(modem, 0, C7_AUDIO_TX_RAM_SRC);
 +		ram_path = false;
 +	}
-+	afsk_mod_init(&mod, 8000u);
+ 	afsk_mod_init(&mod, 8000u);
+-	if (space == AFSK_SPACE_HZ)
+-		afsk_mod_mark_gain(&mod, hooks->mark_q12);	// (MDC-1200's 1800 Hz space: not measured, left alone)
+-	start_stream();
+-	return true;
 +	return arm(level);
 +}
 +
@@ -5484,14 +5479,12 @@ index 380e8cd..1606a8b 100644
 +	gfsk_mod_init(&gmod, 8000u, msb);
 +	ram_start();
 +	return arm(level);
-+}
-+
+ }
+ 
  static bool tx_busy(void)
- {
- 	return busy;
-@@ -149,6 +373,13 @@ static void tx_stop(void)
- 	hrc_timer_stop(TIMER_AFSK);
- 	busy = false;
+@@ -168,6 +402,13 @@ static void tx_stop(void)
+ 	pair = false;
+ #endif
  	hrc_irq_restore(s);
 +	if (ram_path) {
 +		if (modem != NULL) {
@@ -5503,7 +5496,7 @@ index 380e8cd..1606a8b 100644
  	if (routed) {
  		route(false);
  	}
-@@ -158,6 +389,49 @@ static void tx_stop(void)
+@@ -203,6 +444,49 @@ bool hrc_afsk_dtmf(uint16_t low, uint16_t high, bool wide)
  #if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
  static bool receiving;
  
@@ -5553,7 +5546,7 @@ index 380e8cd..1606a8b 100644
  static bool rx_start(void)
  {
  	if (modem == NULL || hooks == NULL || receiving) {
-@@ -190,12 +464,16 @@ static void rx_stop(void)
+@@ -259,6 +543,9 @@ static bool rx_data_start(uint32_t rate, bool flat)
  const hal_afsk_t hrc_afsk = {
  #if CONFIG_APRS_AFSK
  	.tx_start = tx_start,
@@ -5563,21 +5556,22 @@ index 380e8cd..1606a8b 100644
  	.tx_busy = tx_busy,
  	.tx_stop = tx_stop,
  #endif
- #if (CONFIG_APRS_RX || CONFIG_CW) && CONFIG_DMR
+@@ -266,6 +553,7 @@ const hal_afsk_t hrc_afsk = {
  	.rx_rate_hz = HRC7000_FM_RX_RATE,
  	.rx_start = rx_start,
+ 	.rx_data_start = rx_data_start,
 +	.rx_wide = rx_wide,
  	.rx_read = hrc_fm_rx_read,
  	.rx_stop = rx_stop,
  	.rx_discontinuity = hrc_fm_rx_discontinuity,
 diff --git a/platform/hrc7000/hrc_afsk.h b/platform/hrc7000/hrc_afsk.h
-index 31cf62a..ab6fd3a 100644
+index d486136..239c73a 100644
 --- a/platform/hrc7000/hrc_afsk.h
 +++ b/platform/hrc7000/hrc_afsk.h
-@@ -18,11 +18,14 @@ typedef struct {
- 	bool (*tx_route)(bool on);
- 	// Receive routing while APRS listens: the FM audio stays on the HR_C7000's input (fm_rx_audio.h). May be NULL
+@@ -20,11 +20,14 @@ typedef struct {
  	void (*listen)(bool on);
+ 	// A zero rate restores the previous receiver profile.
+ 	bool (*data_profile)(uint32_t rate, bool flat);
 +	// FM receiver audio filters for the modems: on disables the RF chip's voice band-pass / de-emphasis
 +	// so the discriminator reaches the modem flat, off restores the FM set-up. May be NULL
 +	void (*rx_flat)(bool on);
@@ -5593,13 +5587,13 @@ index 31cf62a..ab6fd3a 100644
  
  #if CONFIG_APRS_AFSK || CONFIG_CW
 diff --git a/tests/host/Makefile b/tests/host/Makefile
-index 31ed66d..32958ae 100644
+index d998c63..aa841e9 100644
 --- a/tests/host/Makefile
 +++ b/tests/host/Makefile
-@@ -280,15 +280,40 @@ sfrTest: $(SFRSRC) $(CORE)/dmr/sfr.h
- 	$(CC) $(CFLAGS) -DHAS_SFR -o $@ $(SFRSRC)
+@@ -284,15 +284,40 @@ TESTS   += rtcCalendarTest
+ rtcCalendarTest: rtcCalendarTest.c $(CORE)/rtc_calendar.h $(CORE)/position/position.c $(CORE)/position/nmea.c
+ 	$(CC) $(CFLAGS) -I$(ROOT)/hal -DCONFIG_RTC=1 -DCONFIG_GPS=1 -DCONFIG_GPS_SKY=0 -ffunction-sections -fdata-sections -Wl,--gc-sections -o $@ $(filter %.c,$^)
  
- # APRS protocol layers (AX.25, HDLC, AFSK, KISS, formats, NMEA and its satellites, beacon triggers, iGate rules)
 -TESTS   += aprsTest
 +TESTS   += aprsTest il2pTest pskTest fx25Test gfskTest kissqTest
  NMEALIB := $(CORE)/position/nmea.c $(CORE)/position/nmea_sky.c
@@ -5639,7 +5633,7 @@ index 31ed66d..32958ae 100644
  # The MDC-1200 burst encoder (multi-mode derivative, core/mdc) and its tones through the 1200 baud modulator
  TESTS   += mdc1200Test
  mdc1200Test: mdc1200Test.c $(CORE)/mdc/mdc1200.c $(CORE)/mdc/mdc1200.h $(APRSLIB) $(CORE)/aprs/afsk.h
-@@ -2006,9 +2031,19 @@ TESTS   += tcpTest
+@@ -2030,9 +2055,19 @@ TESTS   += tcpTest
  tcpTest: tcpTest.c $(CORE)/net/tcp.c $(CORE)/net/tcp.h
  	$(CC) $(CFLAGS) -Wshadow -o $@ tcpTest.c $(CORE)/net/tcp.c
  
@@ -5661,10 +5655,10 @@ index 31ed66d..32958ae 100644
  	@"$(TSHARK)" -r tcpTest.pcap -o ip.check_checksum:TRUE -o tcp.check_checksum:TRUE -T fields -e _ws.malformed -e _ws.expert.message 2>&1 \
  		| grep -i -E "malformed|bad checksum|checksum.*incorrect" > tcpTest.expert || true
 diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
-index ba4ee99..0f3f874 100644
+index 873ab0b..03c7081 100644
 --- a/tests/host/aprsRadioTest.c
 +++ b/tests/host/aprsRadioTest.c
-@@ -18,6 +18,8 @@
+@@ -19,6 +19,8 @@
  #include "aprs/hdlc.h"
  #include "aprs/kiss.h"
  #include "aprs/afsk.h"
@@ -5673,7 +5667,7 @@ index ba4ee99..0f3f874 100644
  #if CONFIG_MDC1200
  #include "mdc/mdc1200.h"
  #endif
-@@ -48,7 +50,7 @@ static struct {
+@@ -49,7 +51,7 @@ static struct {
  	uint8_t noise_on_aprs;	// noise reading on 144.390 (low = a carrier)
  	uint8_t noise_on_ch;	// ... and on the channel (0: none there, the squelch stays closed)
  	// AFSK
@@ -5682,7 +5676,7 @@ index ba4ee99..0f3f874 100644
  	uint16_t nbits;
  	uint16_t space;		// the space tone of the last transmission
  	radio_bw_t tx_bw;
-@@ -67,8 +69,11 @@ static unsigned retunes_with_aprs_audio;
+@@ -68,8 +70,11 @@ static unsigned retunes_with_aprs_audio;
  #endif
  static uint32_t now;
  uint32_t hal_millis(void) { return now; }	// ui_svc_aprs.c
@@ -5695,7 +5689,7 @@ index ba4ee99..0f3f874 100644
  
  static void r_init(void) {}
  static void r_set_mode(radio_mode_t m) { (void)m; }
-@@ -135,8 +140,15 @@ static void decode_tones(void)
+@@ -136,8 +141,15 @@ static void decode_tones(void)
  	hdlc_dec_init(&d);
  	for (uint32_t i = 0; i < hw.nbits; i++) {
  		size_t n = hdlc_dec_bit(&d, hdlc_tone_bit(hw.tones, i));
@@ -5712,7 +5706,7 @@ index ba4ee99..0f3f874 100644
  			ax25_to_tnc2(&f, frames[nframes++], AX25_TNC2_MAX);
  		}
  	}
-@@ -249,6 +261,7 @@ static const char *const power_names[] = { "L", "H" };
+@@ -250,6 +262,7 @@ static const char *const power_names[] = { "L", "H" };
  
  // A module that is always there and always on (hal_gps_t with no hooks)
  static const hal_gps_t fake_gps = { 0 };
@@ -5720,7 +5714,7 @@ index ba4ee99..0f3f874 100644
  
  const board_t board = {
  	.name = "fake",
-@@ -264,6 +277,8 @@ const board_t board = {
+@@ -265,6 +278,8 @@ const board_t board = {
  	.battery_low_mv = 6400,
  	.battery_critical_mv = 6000,
  	.afsk = &fake_afsk,
@@ -5729,7 +5723,7 @@ index ba4ee99..0f3f874 100644
  	.audio = &fake_audio,
  	.audio_tap = &fake_tap,
  	.bcast = &fake_bcast,
-@@ -411,6 +426,8 @@ static void reset(void)
+@@ -412,6 +427,8 @@ static void reset(void)
  #endif
  	hw.noise_on_aprs = 120;
  	nframes = 0;
@@ -5738,7 +5732,7 @@ index ba4ee99..0f3f874 100644
  	memset(frames, 0, sizeof(frames));
  	now = 1000;
  	memset(&chan, 0, sizeof(chan));
-@@ -498,6 +515,48 @@ static void rx_line(const char *tnc2)
+@@ -499,6 +516,48 @@ static void rx_line(const char *tnc2)
  	aprs_rx_frame(buf, n, now);
  }
  
@@ -5787,7 +5781,7 @@ index ba4ee99..0f3f874 100644
  // One raw AX.25 frame into the receive path, without the APRS UI / no-layer-3 filter
  static void rx_frame_raw(uint8_t control, uint8_t pid, const char *info)
  {
-@@ -648,7 +707,8 @@ static void test_tx_limit(void)
+@@ -649,7 +708,8 @@ static void test_tx_limit(void)
  	CHECK(l.refused == l0.refused + 1 && l.last_hz == APRS_HZ);
  	CHECK(tx_limit_set(false, both, 2));
  	CHECK(aprs_send_now());
@@ -5797,7 +5791,7 @@ index ba4ee99..0f3f874 100644
  	wait_idle();
  	CHECK(tx_limit_set(false, NULL, 0));
  #endif
-@@ -1069,6 +1129,136 @@ static void test_host_kiss_nmea(void)
+@@ -1070,6 +1130,136 @@ static void test_host_kiss_nmea(void)
  	CHECK(!host_out_has("GQ1TST-7>APZRDF,TCPIP*:!/"));
  }
  
@@ -5934,7 +5928,7 @@ index ba4ee99..0f3f874 100644
  // The last try's ack wait ends while the frequency is blocked: the message is over, not pending forever
  static void test_message_ends_blocked(void)
  {
-@@ -2082,6 +2272,94 @@ static uint16_t b_rx_read(int16_t *buf, uint16_t max)
+@@ -2110,6 +2300,94 @@ static uint16_t b_rx_read(int16_t *buf, uint16_t max)
  	return k;
  }
  
@@ -6029,7 +6023,7 @@ index ba4ee99..0f3f874 100644
  static void test_rx_board_only(void)
  {
  	hal_afsk_t saved = fake_afsk;
-@@ -2758,6 +3036,8 @@ int main(void)
+@@ -2786,6 +3064,8 @@ int main(void)
  	test_tx_power();
  	test_tx_power_own();
  	test_host_kiss_nmea();
@@ -6038,7 +6032,7 @@ index ba4ee99..0f3f874 100644
  	test_messages();
  	test_message_ends_blocked();
  	test_third_party_messages();
-@@ -2779,6 +3059,7 @@ int main(void)
+@@ -2807,6 +3087,7 @@ int main(void)
  	test_stations_digi_igate();
  	test_rx_release_on_retune();
  	test_rx_stream();

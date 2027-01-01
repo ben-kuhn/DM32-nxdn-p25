@@ -1,0 +1,556 @@
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+index 22c052f..5c28af5 100644
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -1173,6 +1173,16 @@ msgctxt "APRS_LABEL_COMMENT"
+ msgid "Comment"
+ msgstr "Comentario"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_BEACON_FORMAT"
++msgid "{Beacon format|Format}"
++msgstr "{Formato de baliza|Formato}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_DMR_PROTOCOL"
++msgid "{DMR protocol|DMR mode}"
++msgstr "{Protocolo DMR|Modo DMR}"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1188,6 +1198,16 @@ msgctxt "APRS_VALUE_AS_CHANNEL"
+ msgid "As channel"
+ msgstr "Como canal"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_BASE91"
++msgid "Base-91"
++msgstr "Base-91"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_UNCOMPRESSED"
++msgid "Uncompressed"
++msgstr "Sin comprimir"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_SENDING_POSITION"
+ msgid "Sending position"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+index 8800902..9f251b7 100644
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -1173,6 +1173,16 @@ msgctxt "APRS_LABEL_COMMENT"
+ msgid "Comment"
+ msgstr "Commentaire"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_BEACON_FORMAT"
++msgid "{Beacon format|Format}"
++msgstr "{Format de balise|Format}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_DMR_PROTOCOL"
++msgid "{DMR protocol|DMR mode}"
++msgstr "{Protocole DMR|Mode DMR}"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1188,6 +1198,16 @@ msgctxt "APRS_VALUE_AS_CHANNEL"
+ msgid "As channel"
+ msgstr "Selon canal"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_BASE91"
++msgid "Base-91"
++msgstr "Base-91"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_UNCOMPRESSED"
++msgid "Uncompressed"
++msgstr "Non compressé"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_SENDING_POSITION"
+ msgid "Sending position"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+index 6ecb21c..089236c 100644
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -1173,6 +1173,16 @@ msgctxt "APRS_LABEL_COMMENT"
+ msgid "Comment"
+ msgstr "Commento"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_BEACON_FORMAT"
++msgid "{Beacon format|Format}"
++msgstr "{Formato beacon|Formato}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_DMR_PROTOCOL"
++msgid "{DMR protocol|DMR mode}"
++msgstr "{Protocollo DMR|Modo DMR}"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1188,6 +1198,16 @@ msgctxt "APRS_VALUE_AS_CHANNEL"
+ msgid "As channel"
+ msgstr "Come canale"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_BASE91"
++msgid "Base-91"
++msgstr "Base-91"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_UNCOMPRESSED"
++msgid "Uncompressed"
++msgstr "Non compresso"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_SENDING_POSITION"
+ msgid "Sending position"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+index 08fa670..e3e9e29 100644
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -1175,6 +1175,16 @@ msgctxt "APRS_LABEL_COMMENT"
+ msgid "Comment"
+ msgstr ""
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_BEACON_FORMAT"
++msgid "{Beacon format|Format}"
++msgstr "{信标格式|格式}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_DMR_PROTOCOL"
++msgid "{DMR protocol|DMR mode}"
++msgstr "{DMR 格式|DMR}"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_LABEL_NMEA_ON_USB"
+ msgid "NMEA on USB"
+@@ -1190,6 +1200,16 @@ msgctxt "APRS_VALUE_AS_CHANNEL"
+ msgid "As channel"
+ msgstr "按信道"
+ 
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_BASE91"
++msgid "Base-91"
++msgstr "Base-91"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FORMAT_UNCOMPRESSED"
++msgid "Uncompressed"
++msgstr "度分格式"
++
+ #: core/ui/ui_aprs.c
+ msgctxt "APRS_TOAST_SENDING_POSITION"
+ msgid "Sending position"
+diff --git a/core/ui/ui_aprs.c b/core/ui/ui_aprs.c
+index e97cce6..e61dc64 100644
+--- a/core/ui/ui_aprs.c
++++ b/core/ui/ui_aprs.c
+@@ -1,11 +1,12 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // Tools > APRS (docs/spec/aprs.md 10): what APRS is doing (callsign, frequency, position, next beacon, or why nothing
+ // can be sent) and the everyday choices, one row each: send now, automatic beacons, the frequency (region), the RF
+ // power (as the channel, or a level of its own), the digipeater path (the hops), our SSID, the interval, SmartBeaconing, the
+ // way out (radio / DMR / both), the beacon's symbol and comment (RF), KISS on the host port, and the stations heard
+ // (receive builds). Where the position comes from is the position service's (Settings > Location, ui_position.c). The
+-// rest (a symbol outside the list, digital format, iGate, digipeater) is set with qdmr, the debug link or
++// rest (a symbol outside the list, iGate, digipeater) is set with qdmr, the debug link or
+ // tools/rfoundry_debug.py (aprs.md 11).
+ #include <string.h>
+ #include "ui_nav.h"
+@@ -53,12 +54,13 @@ WEAK void ui_svc_aprs_comment(char out[APRS_COMMENT_SET_MAX + 1]) { out[0] = '\0
+ WEAK bool ui_svc_aprs_set_comment(const char *text) { (void)text; return false; }
+ 
+ enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS,
+-	AP_HEARD, AP_RX_MUTE, AP_DMR_DST, AP_SYMBOL, AP_COMMENT, AP_COUNT };
++	AP_HEARD, AP_RX_MUTE, AP_DMR_DST, AP_SYMBOL, AP_COMMENT, AP_FORMAT, AP_DMR_PROTOCOL, AP_COUNT };
+ static uint8_t aprs_edit = AP_COUNT, aprs_digits_len;
+ static char aprs_digits[UI_ENTRY_MAX + 1];
+ 
+ // The rows this build shows, in order: the packet rows (SSID too) only with the AX.25 backend (CONFIG_APRS_AFSK),
+ // "Send via" only when there is a choice (both backends built)
++// Append the two format rows without changing any existing shortcuts.
+ static const uint8_t rows[] = {
+ 	AP_SEND, AP_AUTO,
+ #if CONFIG_APRS_AFSK
+@@ -79,7 +81,11 @@ static const uint8_t rows[] = {
+ #endif
+ 	AP_KISS,
+ #if CONFIG_APRS_AFSK
+-	AP_HEARD, AP_SSID,	// set once: last, so the rows above keep their digits
++	AP_HEARD, AP_SSID,
++	AP_FORMAT,
++#endif
++#if CONFIG_APRS_DMR
++	AP_DMR_PROTOCOL,
+ #endif
+ };
+ #define N_ROWS	((uint16_t)(sizeof(rows) / sizeof(rows[0])))
+@@ -296,7 +302,9 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 		TRN(APRS_LABEL_SMARTBEACONING, "SmartBeaconing"), TRN(APRS_LABEL_SEND_VIA, "Send via"),
+ 		TRN(APRS_LABEL_KISS_ON_USB, "KISS on USB"), TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
+ 		TRN(APRS_LABEL_RX_MUTE, "Mute APRS audio"), TRN(APRS_LABEL_DMR_DST, "DMR destination"),
+-		TRN(APRS_LABEL_SYMBOL, "Symbol"), TRN(APRS_LABEL_COMMENT, "Comment") };
++		TRN(APRS_LABEL_SYMBOL, "Symbol"), TRN(APRS_LABEL_COMMENT, "Comment"),
++		TRN(APRS_BEACON_FORMAT, TEXT_ALT_OPEN "Beacon format" TEXT_ALT_NEXT "Format" TEXT_ALT_CLOSE),
++		TRN(APRS_DMR_PROTOCOL, TEXT_ALT_OPEN "DMR protocol" TEXT_ALT_NEXT "DMR mode" TEXT_ALT_CLOSE) };
+ 	aprs_view_t v;
+ 	aprs_cfg_t c;
+ 	bool built = ui_svc_aprs_view(&v);
+@@ -307,7 +315,7 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 		return;
+ 	}
+ 	// Keep the shortcuts past the unnumbered setup rows.
+-	if (i == AP_RX_MUTE || i == AP_DMR_DST)
++	if (i == AP_RX_MUTE || i == AP_DMR_DST || i == AP_FORMAT || i == AP_DMR_PROTOCOL)
+ 		shortcut = 10;
+ 	else if (i == AP_KISS || i == AP_HEARD || i == AP_SSID)
+ 		shortcut -= CONFIG_APRS_DMR + CONFIG_APRS_RX;
+@@ -369,6 +377,13 @@ static void aprs_item(uint16_t i, ui_item_t *it)
+ 	case AP_SMART: sb_str(&b, c.smart ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_VIA: sb_str(&b, tr(via_names[c.via < APRS_VIA_COUNT ? c.via : 0])); break;
+ 	case AP_DMR_DST: sb_u32(&b, c.dmr_dst, 1); break;
++	case AP_FORMAT:
++		sb_str(&b, c.compressed ? TR(APRS_FORMAT_BASE91, "Base-91") :
++			TR(APRS_FORMAT_UNCOMPRESSED, "Uncompressed"));
++		break;
++	case AP_DMR_PROTOCOL:
++		sb_str(&b, c.dmr_udt ? "ETSI UDT" : "Motorola LRRP");
++		break;
+ 	case AP_KISS: sb_str(&b, c.kiss ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_RX_MUTE: sb_str(&b, c.rx_mute ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_SYMBOL: {
+@@ -465,6 +480,8 @@ static void aprs_select(uint16_t i, bool hold)
+ 	case AP_INTERVAL: c.interval_s = intervals[(interval_index(c.interval_s) + 1u) % N_INTERVALS]; break;
+ 	case AP_SMART: c.smart = !c.smart; break;
+ 	case AP_VIA: c.via = (uint8_t)((c.via + 1u) % APRS_VIA_COUNT); break;
++	case AP_FORMAT: c.compressed = !c.compressed; break;
++	case AP_DMR_PROTOCOL: c.dmr_udt = !c.dmr_udt; break;
+ 	case AP_DMR_DST:
+ 		aprs_begin_edit(AP_DMR_DST);
+ 		return;
+diff --git a/docs/spec/aprs.md b/docs/spec/aprs.md
+index 1323dd6..cf3ab1d 100644
+--- a/docs/spec/aprs.md
++++ b/docs/spec/aprs.md
+@@ -1,4 +1,5 @@
+ <!-- SPDX-License-Identifier: MIT -->
++<!-- Copyright (c) 2026 lyra XE1POC (changes) -->
+ <!-- Copyright (c) 2026 The RadioFoundry Authors -->
+ 
+ # APRS
+@@ -387,6 +388,10 @@ in the radio's own APRS-IS client (`CONFIG_NET_APRSIS`, `tcp-services.md` 7), wh
+ 
+ ## 10. UI
+ 
++The two unnumbered rows at the end select the position encoding. Beacon format (AFSK) toggles
++`compressed` between Base-91 and uncompressed. DMR protocol (DMR) toggles `dmr_udt` between Motorola LRRP
++and ETSI UDT. Both use the existing APRS settings path and leave the route and beacon triggers unchanged.
++
+ Tools > APRS (`ui_aprs.c`): the body shows the callsign and frequency, why nothing can be sent (no callsign, no
+ frequency, not amateur, no AFSK), the position and its source, the next beacon and the count sent. Rows: Send
+ position now, Automatic beacons, Frequency (region: N America 144.390, Europe 144.800, Australia 145.175, New Zealand
+@@ -404,16 +409,15 @@ its distance and compass point from ours, `position_now` as DMR GPS Info uses it
+ left out first when the row is too narrow, and nothing without a position on either side; that row's age is the
+ position's, `pos_ms`, else the last packet's. An object's or item's position is not stored as its sender's; a
+ station's position is dropped at 24 h, `STATION_POS_MS`, so its age never wraps). On a radio without
+-`board.afsk`, Power, Path, Symbol, Comment and SSID are dimmed, and so is Frequency unless the build receives APRS. SSID (the last
+-row, so the rows above keep their digits): 0-15, OK steps up and wraps 15 to 0, a long OK steps down.
++`board.afsk`, Power, Path, Symbol, Comment and SSID are dimmed, and so is Frequency unless the build receives APRS. SSID (before the format rows): 0-15, OK steps up and wraps 15 to 0, a long OK steps down.
+ 
+ The page shows the rows the build has:
+ 
+ | Build | Rows left out | Body |
+ |---|---|---|
+ | Both backends | none | callsign and frequency, why RF is blocked, position, next beacon, count |
+-| No `CONFIG_APRS_DMR` | Send via, DMR destination | the same |
+-| No `CONFIG_APRS_AFSK` | Frequency, Power, Path, Send via, Symbol, Comment, Stations heard, SSID; "KISS on USB" reads "NMEA on USB" | position, next beacon, count |
++| No `CONFIG_APRS_DMR` | DMR protocol, Send via, DMR destination | the same |
++| No `CONFIG_APRS_AFSK` | Beacon format, Frequency, Power, Path, Send via, Symbol, Comment, Stations heard, SSID; "KISS on USB" reads "NMEA on USB" | position, next beacon, count |
+ 
+ The digit keys follow the rows shown. Where the position comes from, the fixed position and "Send in DMR calls" are
+ in Settings > Location ([position.md](position.md) 6).
+diff --git a/docs/user/13-aprs.md b/docs/user/13-aprs.md
+index 7a16e33..67949cc 100644
+--- a/docs/user/13-aprs.md
++++ b/docs/user/13-aprs.md
+@@ -1,4 +1,5 @@
+ <!-- SPDX-License-Identifier: MIT -->
++<!-- Copyright (c) 2026 lyra XE1POC (changes) -->
+ 
+ # APRS
+ 
+@@ -87,6 +88,13 @@ positions sent over DMR.
+ The path is also in the codeplug's first APRS configuration, which qdmr edits. A change on the radio is written
+ there too, and a codeplug written with a different path changes the radio's. Whichever changed last is used.
+ 
++## Beacon format and DMR protocol
++
++Scroll to the end of **Tools > APRS**. Press **OK** on **Beacon format** to switch between compressed
++**Base-91** and **Uncompressed** positions on AX.25. On **DMR protocol**, press **OK** to switch between
++**Motorola LRRP** and **ETSI UDT**. Use the protocol your network expects. Only the rows for the available
++APRS modes appear. Changing either setting saves it without sending a position or enabling automatic beacons.
++
+ ## SSID
+ 
+ The SSID tells your stations apart on APRS: a mobile and a handheld with the same callsign need different ones
+diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
+index 353c25f..89db2ac 100644
+--- a/tests/host/aprsRadioTest.c
++++ b/tests/host/aprsRadioTest.c
+@@ -1,5 +1,6 @@
+ // SPDX-License-Identifier: MIT
+ // Copyright (c) 2026 The RadioFoundry Authors
++// Copyright (c) 2026 lyra XE1POC (changes)
+ // APRS through the radio core (docs/spec/aprs.md 6, 7, 9): the engine (core/aprs/aprs.c) and radio_sm.c's APRS block
+ // in an FM-only build, against a fake board with an AFSK transmitter whose tones are decoded back to AX.25 frames.
+ // Defaults (nothing sent), the amateur and callsign rules, beacon triggers and the hard minimum, CSMA on a busy
+@@ -1613,6 +1614,20 @@ static void test_cfg_store(void)
+ 	run(200);
+ 	aprs_get_cfg(&b);
+ 	CHECK(b.region == APRS_REGION_BR && aprs_cfg_freq(&b) == 145570000u && b.freq_hz == 145825000u);
++	// The on-radio format choices persist independently and leave the other beacon settings intact.
++	c.compressed = false;
++	aprs_set_cfg(&c, now);
++	reload_settings();
++	run(200);
++	aprs_get_cfg(&b);
++	CHECK(!b.compressed && b.dmr_udt && b.ssid == c.ssid && b.via == c.via);
++	c.compressed = true;
++	c.dmr_udt = false;
++	aprs_set_cfg(&c, now);
++	reload_settings();
++	run(200);
++	aprs_get_cfg(&b);
++	CHECK(b.compressed && !b.dmr_udt && b.dmr_dst == c.dmr_dst && b.path == c.path);
+ 	// Out of range on the way in: kept in range
+ 	c.ssid = 40;
+ 	c.level = 200;
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+index feb3d8d..5778302 100644
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -542,6 +542,7 @@ static void aprs_sim_reset(void)
+ 	aprs_sim.cfg.ssid = 7;
+ 	aprs_sim.cfg.path = APRS_PATH_WIDE1_WIDE2;
+ 	aprs_sim.cfg.level = 50;
++	aprs_sim.cfg.compressed = true;
+ 	aprs_sim.cfg.sym_table = '/';	// the engine's default symbol
+ 	aprs_sim.cfg.sym_code = '[';
+ }
+@@ -3770,6 +3771,8 @@ static bool check(const char *kv, char *err, size_t len)
+ 	else if (strcmp(key, "pos_source") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_SOURCE));
+ 	else if (strcmp(key, "aprs_power") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.power);
+ 	else if (strcmp(key, "aprs_path") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.path);
++	else if (strcmp(key, "aprs_compressed") == 0) snprintf(got, sizeof got, "%u", (unsigned)aprs_sim.cfg.compressed);
++	else if (strcmp(key, "aprs_udt") == 0) snprintf(got, sizeof got, "%u", (unsigned)aprs_sim.cfg.dmr_udt);
+ 	else if (strcmp(key, "aprs_ssid") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.ssid);
+ 	else if (strcmp(key, "pos_lat") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LAT));
+ 	else if (strcmp(key, "pos_lon") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_FIXED_LON));
+diff --git a/tests/host/sim/ui_sim.h b/tests/host/sim/ui_sim.h
+index ec14b9d..2a315d1 100644
+--- a/tests/host/sim/ui_sim.h
++++ b/tests/host/sim/ui_sim.h
+@@ -22,6 +22,19 @@
+ #define SIM_TOOLS_OFFER "6"
+ #endif
+ 
++// Reach the older rows from the bottom in any combination of APRS backends.
++#if CONFIG_APRS_DMR
++#define APRS_DMR_FORMAT_NAV " up"
++#else
++#define APRS_DMR_FORMAT_NAV ""
++#endif
++#if CONFIG_APRS_AFSK
++#define APRS_FORMAT_NAV " up" APRS_DMR_FORMAT_NAV
++#else
++#define APRS_FORMAT_NAV APRS_DMR_FORMAT_NAV
++#endif
++#define APRS_FORMAT_STEPS (CONFIG_APRS_AFSK + CONFIG_APRS_DMR)
++
+ // Display classes (information-architecture.md, wireframes) and key maps (7.1 - 7.5)
+ typedef struct {
+ 	const char *name;	// "160x120i5", "160x128", "240x320i10x5", "128x64", "240x320"
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+index bf56da7..f4ba0bf 100644
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1454,9 +1454,21 @@ static const flow_t flows[] = {
+ 	{ "G GPS clock page", "ok 6 2", "up", "shows=2026-11-23", 1, false },
+ 	{ "G GPS grid page", "ok 6 2", "4", "shows=FN42li", 1, false },
+ 	{ "G GPS pages wrap", "ok 6 2", "up down", "shows=Status", 2, false },
+-	{ "A KISS on USB", "ok 6 " SIM_TOOLS_APRS, "up up up ok", "aprs_kiss=1", 4, false },
++#if CONFIG_APRS_AFSK
++	{ "A beacon format toggles", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV, "ok",
++	  "aprs_compressed=0 shows=Uncompressed aprs_sent=0", 1, false },
++	{ "A beacon format restores Base-91", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " ok", "ok",
++	  "aprs_compressed=1 shows=Base-91 aprs_sent=0", 1, false },
++#endif
++#if CONFIG_APRS_DMR
++	{ "A DMR protocol toggles", "ok 6 " SIM_TOOLS_APRS " up", "ok",
++	  "aprs_udt=1 shows=ETSI_UDT aprs_sent=0", 1, false },
++	{ "A DMR protocol restores LRRP", "ok 6 " SIM_TOOLS_APRS " up ok", "ok",
++	  "aprs_udt=0 shows=Motorola_LRRP aprs_sent=0", 1, false },
++#endif
++	{ "A KISS on USB", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV, "up up up ok", "aprs_kiss=1", 4, false },
+ #if CONFIG_APRS_RX
+-	{ "A mute APRS audio", "ok 6 " SIM_TOOLS_APRS " up up up up", "ok",
++	{ "A mute APRS audio", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up up up", "ok",
+ 	  "focus=Mute_APRS_audio aprs_mute=1", 1, false },
+ #endif
+ 	// The beacon's symbol and comment: the rows above Mute APRS audio (receive builds) and KISS
+@@ -1465,25 +1477,25 @@ static const flow_t flows[] = {
+ #else
+ #define SIM_APRS_UP_COMMENT " up up up up"
+ #endif
+-	{ "A symbol shows Person", "ok 6 " SIM_TOOLS_APRS SIM_APRS_UP_COMMENT " up", "",
++	{ "A symbol shows Person", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV SIM_APRS_UP_COMMENT " up", "",
+ 	  "focus=Symbol shows=Person aprs_sym=/[", 0, false },
+-	{ "A symbol: the next one", "ok 6 " SIM_TOOLS_APRS SIM_APRS_UP_COMMENT " up", "ok ok", "shows=Pickup aprs_sym=/k", 2,
++	{ "A symbol: the next one", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV SIM_APRS_UP_COMMENT " up", "ok ok", "shows=Pickup aprs_sym=/k", 2,
+ 	  false },
+-	{ "A symbol: long OK steps back and wraps", "ok 6 " SIM_TOOLS_APRS SIM_APRS_UP_COMMENT " up", "long:ok",
++	{ "A symbol: long OK steps back and wraps", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV SIM_APRS_UP_COMMENT " up", "long:ok",
+ 	  "shows=Weather_station", 1, false },
+-	{ "A comment: none yet", "ok 6 " SIM_TOOLS_APRS SIM_APRS_UP_COMMENT, "", "focus=Comment shows=None", 0, false },
+-	{ "A comment typed on the radio", "ok 6 " SIM_TOOLS_APRS SIM_APRS_UP_COMMENT, "ok 4 4 wait:1100 4 4 4 ok",
++	{ "A comment: none yet", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV SIM_APRS_UP_COMMENT, "", "focus=Comment shows=None", 0, false },
++	{ "A comment typed on the radio", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV SIM_APRS_UP_COMMENT, "ok 4 4 wait:1100 4 4 4 ok",
+ 	  "screen=aprs focus=Comment shows=HI aprs_comment=HI", 7, false },
+ 	// SSID: the last row (set once); OK steps up and wraps, a long OK steps back
+-	{ "A SSID shows the default", "ok 6 " SIM_TOOLS_APRS, "up", "focus=SSID shows=7 aprs_ssid=7", 1, false },
+-	{ "A SSID: the next one", "ok 6 " SIM_TOOLS_APRS " up", "ok ok", "aprs_ssid=9 shows=9", 2, false },
+-	{ "A SSID: long OK steps back", "ok 6 " SIM_TOOLS_APRS " up", "long:ok", "aprs_ssid=6", 1, false },
+-	{ "A SSID wraps 15 to 0", "ok 6 " SIM_TOOLS_APRS " up ok ok ok ok ok ok ok ok", "ok", "aprs_ssid=0", 1, false },
+-	{ "A stations heard", "", "ok 6 " SIM_TOOLS_APRS " up up ok", "screen=aprs-heard count=2", 6, false },
+-	{ "A station message survives a newer packet", "ok 6 " SIM_TOOLS_APRS " up up ok ok aprs:reorder", "ok",
++	{ "A SSID shows the default", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV, "up", "focus=SSID shows=7 aprs_ssid=7", 1, false },
++	{ "A SSID: the next one", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up", "ok ok", "aprs_ssid=9 shows=9", 2, false },
++	{ "A SSID: long OK steps back", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up", "long:ok", "aprs_ssid=6", 1, false },
++	{ "A SSID wraps 15 to 0", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up ok ok ok ok ok ok ok ok", "ok", "aprs_ssid=0", 1, false },
++	{ "A stations heard", "", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok", "screen=aprs-heard count=2", 6 + APRS_FORMAT_STEPS, false },
++	{ "A station message survives a newer packet", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:reorder", "ok",
+ 	  "screen=compose shows=Q4WABC-15", 1, false },
+-	{ "A station opens its Message action", "ok 6 " SIM_TOOLS_APRS " up up ok", "ok", "screen=aprs-station shows=Message", 1, false },
+-	{ "A station Message fills its callsign", "ok 6 " SIM_TOOLS_APRS " up up ok ok", "ok", "screen=compose shows=Q4WABC-15", 1, false },
++	{ "A station opens its Message action", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok", "ok", "screen=aprs-station shows=Message", 1, false },
++	{ "A station Message fills its callsign", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok", "ok", "screen=compose shows=Q4WABC-15", 1, false },
+ 	{ "A new APRS message appears independently of DMR format", "", "ok 2", "shows=New_APRS_message", 2, false },
+ 	{ "A new APRS message opens its composer", "ok 2", "ok", "screen=compose shows=To_callsign", 1, false },
+ 	{ "A new APRS message needs our callsign", "aprs:nocall ok 2", "", "hides=New_APRS_message", 0, false },
+@@ -2413,7 +2425,7 @@ static void heard_checks(void)
+ 	for (int g = 0; g < sim_geom_count; g++) {
+ 		for (size_t i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+ 			sim_reset(&sim_geoms[g], SIM_MAP_K);
+-			snprintf(buf, sizeof buf, "%sok 6 " SIM_TOOLS_APRS " up up ok expect:screen=aprs-heard expect:shows=Q4WABC-15 "
++			snprintf(buf, sizeof buf, "%sok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok expect:screen=aprs-heard expect:shows=Q4WABC-15 "
+ 				 "expect:shows=QJ4XYZ expect:%s=14.5_km_NE", cases[i].setup,
+ 				 cases[i].range ? "shows" : "hides");
+ 			if (!sim_run(buf, err, sizeof err)) {
+@@ -2425,7 +2437,7 @@ static void heard_checks(void)
+ 	// Packets without a position since the last one: the row's age is the position's (10 min), not the last
+ 	// packet's (1 min), so it says how old the range is
+ 	sim_reset(&sim_geoms[0], SIM_MAP_K);
+-	if (!sim_run("wait:600000 ok 6 " SIM_TOOLS_APRS " up up ok expect:shows=14.5_km_NE expect:shows=10m expect:hides=1m", err,
++	if (!sim_run("wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok expect:shows=14.5_km_NE expect:shows=10m expect:hides=1m", err,
+ 		     sizeof err)) {
+ 		printf("FAIL stations heard position age [%s]: %s\n", sim_geoms[0].name, err);
+ 		fails++;
+@@ -2433,7 +2445,7 @@ static void heard_checks(void)
+ 	// BVA on the row's width: a display too narrow for the call, the range and the age gives up the range, never
+ 	// the call (96 px: under 20 cells, the call and the range alone are 20)
+ 	sim_reset(sim_geom_find("96x64m"), SIM_MAP_K);
+-	if (!sim_run("ok 6 " SIM_TOOLS_APRS " up up ok expect:screen=aprs-heard expect:shows=Q4WABC-15 expect:hides=km", err, sizeof err)) {
++	if (!sim_run("ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok expect:screen=aprs-heard expect:shows=Q4WABC-15 expect:hides=km", err, sizeof err)) {
+ 		printf("FAIL stations heard narrow [96x64m]: %s\n", err);
+ 		fails++;
+ 	}
+@@ -2443,33 +2455,33 @@ static void heard_checks(void)
+ static void station_checks(void)
+ {
+ 	static const struct { const char *name, *script; } cases[] = {
+-		{ "position", "wait:600000 ok 6 " SIM_TOOLS_APRS " up up ok ok expect:screen=aprs-station expect:count=10 "
++		{ "position", "wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:screen=aprs-station expect:count=10 "
+ 		  "down expect:shows=14.5_km_NE down expect:shows=1m down expect:shows=Direct "
+ 		  "down expect:shows=10m down expect:shows=19_km/h down expect:shows=40 "
+ 		  "down expect:shows=/> down expect:shows=On_the_road down expect:focus=Packets expect:shows=3 "
+ 		  "ok expect:screen=aprs-station" },
+-		{ "no local position", "aprs:nopos ok 6 " SIM_TOOLS_APRS " up up ok ok expect:count=8 down expect:shows=Heard" },
+-		{ "no speed", "aprs:nospeed ok 6 " SIM_TOOLS_APRS " up up ok ok expect:count=7 down down down down expect:shows=/>" },
+-		{ "no station position", "ok 6 " SIM_TOOLS_APRS " up up ok down ok expect:count=5 down down "
++		{ "no local position", "aprs:nopos ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=8 down expect:shows=Heard" },
++		{ "no speed", "aprs:nospeed ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=7 down down down down expect:shows=/>" },
++		{ "no station position", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok down ok expect:count=5 down down "
+ 		  "expect:shows=Via_digipeater down expect:shows=At_home down expect:shows=Packets" },
+-		{ "speed unknown", "aprs:speedunknown ok 6 " SIM_TOOLS_APRS " up up ok ok expect:count=8 "
++		{ "speed unknown", "aprs:speedunknown ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=8 "
+ 		  "down down down down expect:focus=Course expect:shows=40 expect:hides=Speed" },
+-		{ "course unknown", "aprs:courseunknown ok 6 " SIM_TOOLS_APRS " up up ok ok expect:count=8 "
++		{ "course unknown", "aprs:courseunknown ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=8 "
+ 		  "down down down down expect:focus=Speed expect:shows=19_km/h down expect:focus=Symbol" },
+-		{ "known zero motion", "aprs:zero ok 6 " SIM_TOOLS_APRS " up up ok ok expect:count=9 "
++		{ "known zero motion", "aprs:zero ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=9 "
+ 		  "down down down down expect:focus=Speed expect:shows=0_km/h down expect:focus=Course expect:shows=0" },
+-		{ "equal ages", "wait:600000 aprs:sameage ok 6 " SIM_TOOLS_APRS " up up ok ok expect:count=9 "
++		{ "equal ages", "wait:600000 aprs:sameage ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=9 "
+ 		  "down down expect:focus=Heard expect:shows=1m down expect:focus=Direct down expect:focus=Speed" },
+-		{ "position lost while open", "wait:600000 ok 6 " SIM_TOOLS_APRS " up up ok ok aprs:stationnopos down "
++		{ "position lost while open", "wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:stationnopos down "
+ 		  "expect:count=6 expect:shows=Q4WABC-15 expect:focus=Heard expect:hides=km "
+ 		  "down expect:focus=Direct down expect:focus=Symbol" },
+-		{ "empty text and symbol", "aprs:emptytext ok 6 " SIM_TOOLS_APRS " up up ok ok expect:count=7 "
++		{ "empty text and symbol", "aprs:emptytext ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=7 "
+ 		  "up expect:focus=Packets up expect:focus=Course" },
+-		{ "retained text", "aprs:longtext ok 6 " SIM_TOOLS_APRS " up up ok ok up up "
++		{ "retained text", "aprs:longtext ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up up "
+ 		  "expect:focus=12345678901234567890123" },
+-		{ "reordered detail", "ok 6 " SIM_TOOLS_APRS " up up ok ok aprs:reorder down expect:count=9 "
++		{ "reordered detail", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:reorder down expect:count=9 "
+ 		  "expect:shows=Q4WABC-15 expect:shows=14.5_km_NE up ok expect:screen=compose expect:shows=Q4WABC-15" },
+-		{ "evicted", "ok 6 " SIM_TOOLS_APRS " up up ok ok aprs:evict down expect:count=2 expect:shows=No_longer_in_list "
++		{ "evicted", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:evict down expect:count=2 expect:shows=No_longer_in_list "
+ 		  "up ok expect:screen=compose expect:shows=Q4WABC-15" },
+ 	};
+ 	char err[300];
+diff --git a/tests/host/uiSim.c b/tests/host/uiSim.c
+index 6a83b0c..abbe0c6 100644
+--- a/tests/host/uiSim.c
++++ b/tests/host/uiSim.c
+@@ -106,6 +106,12 @@ static const struct { const char *name, *script; } gallery[] = {
+ #endif
+ 	{ "caller_actions", "call:9991234,91,g wait:11000 ctx" },
+ 	{ "compose", "call:9991234,91,g wait:11000 ctx 3" },
++#if CONFIG_APRS_AFSK
++	{ "aprs_beacon_format", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " ok" },
++#endif
++#if CONFIG_APRS_DMR
++	{ "aprs_dmr_protocol", "ok 6 " SIM_TOOLS_APRS " up" },
++#endif
+ 	{ "aprs_station", "wait:600000 aprs:heard ok" },
+ 	{ "aprs_station_text", "aprs:heard ok up up" },
+ 	{ "aprs_station_evicted", "aprs:heard ok aprs:evict down" },
+@@ -321,10 +327,10 @@ static const struct { const char *name, *script; } worst_screens[] = {
+ 	{ "w_aprs_nocall", "aprs:nocall ok 6 " SIM_TOOLS_APRS },
+ 	{ "w_fixed_position", "ok 7 5 down down ok 1 3 3 7 4 9 0 ok 2 8 4 3 8 8 0 down ok wait:3000" },
+ 	{ "w_fixed_position_edit", "ok 7 5 down down ok 1 3 3 7" },
+-	{ "w_aprs_heard", "ok 6 " SIM_TOOLS_APRS " up ok" },
+-	{ "w_aprs_station", "wait:600000 ok 6 " SIM_TOOLS_APRS " up ok ok" },
+-	{ "w_aprs_station_text", "ok 6 " SIM_TOOLS_APRS " up ok ok up up" },
+-	{ "w_aprs_station_evicted", "ok 6 " SIM_TOOLS_APRS " up ok ok aprs:evict down" },
++	{ "w_aprs_heard", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok" },
++	{ "w_aprs_station", "wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok" },
++	{ "w_aprs_station_text", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up up" },
++	{ "w_aprs_station_evicted", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:evict down" },
+ 	{ "w_battery", "battery:5 ok 6 " SIM_TOOLS_BATTERY },
+ 	{ "w_my_radio", "ok 7 0 ok" },
+ 	{ "w_codeplug", "ok 7 up ok down ok" },

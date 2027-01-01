@@ -779,7 +779,7 @@ index 56ac4fcb..6dca4797 100644
  	}
 +#if CONFIG_UNITS
 +	sim_reset(sim_geom_find("240x320"), SIM_MAP_K);
-+	if (!sim_run("dstar dlmode:dstar units:imperial dstarposition:423601000,-710000000 quick 9 up "
++	if (!sim_run("dstar dlmode:dstar units:imperial dstarposition:423601000,-710000000 quick 9 up ok up "
 +		"expect:focus=Distance expect:shows=3.0_mi expect:hides=km", err, sizeof err)) {
 +		printf("FAIL D-STAR range in miles: %s\n", err); fails++;
 +	}

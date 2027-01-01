@@ -1,26 +1,20 @@
---- a/core/aprs/aprs_int.h
-+++ b/core/aprs/aprs_int.h
-@@ -117,6 +117,7 @@
- 	bool sonde_running;
- 	uint32_t rx_start_fails, rx_retry_ms;	// starts the board refused; the next try (RX_RETRY_MS later)
- 	bool rx_retry_wait;			// the last start was refused: wait for rx_retry_ms
-+	uint32_t rx_flags_ms;			// the RX decoder's last opening flag: the channel-carrier hold
- #if CONFIG_DUAL_WATCH
- 	bool rx_packet_seen;
- 	uint32_t rx_packet_ms, rx_packet_last_ms;
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+index 3516e66..a15e3fb 100644
 --- a/core/aprs/aprs.h
 +++ b/core/aprs/aprs.h
-@@ -227,6 +227,7 @@
+@@ -236,6 +236,7 @@ bool aprs_sonde_snapshot(imet_view_t *out, uint32_t *hz, bool *active);
  bool aprs_scope_snapshot(int16_t out[APRS_SCOPE_SAMPLES], uint32_t *seq, uint32_t *stamp);
  // Received audio (the radio task reads it from the board's receive path or the PCM stream while receiving FM)
  void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms);
 +bool aprs_rx_carrier(uint32_t now_ms);
  // A decoded AX.25 frame (without the FCS): from the demodulator, or the tests
  void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms);
- // A DMR caller's position (ETSI GPS Info) for the station list: named by its alias's callsign, else its DMR ID.
+ #if CONFIG_LORA_TX
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+index c0f4630..e3eba44 100644
 --- a/core/aprs/aprs_ax25.c
 +++ b/core/aprs/aprs_ax25.c
-@@ -1148,12 +1148,21 @@
+@@ -1260,12 +1260,21 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
  			aprs_s.rx_peak = m;
  		}
  	}
@@ -42,7 +36,7 @@
  #if CONFIG_DUAL_WATCH
  	for (int i = 0; !aprs_s.rx_psk && aprs_s.rx_mod != SETTINGS_KISS_MOD_GFSK && i < AFSK_PATHS; i++) {
  		if (aprs_s.demod.path[i].hdlc.flags >= 2u) {
-@@ -1168,6 +1177,15 @@
+@@ -1280,6 +1289,15 @@ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms)
  #endif
  }
  
@@ -58,9 +52,23 @@
  // The receive audio: the board's own AFSK receive path, else FM receive audio on the shared PCM stream (boards whose
  // audio tap has AUDIO_TAP_FM_RX: 8 kHz, audio_mux.h)
  static bool rx_by_board(void)
+diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
+index 858233f..dd3a6ea 100644
+--- a/core/aprs/aprs_int.h
++++ b/core/aprs/aprs_int.h
+@@ -124,6 +124,7 @@ typedef struct {
+ 	bool sonde_running;
+ 	uint32_t rx_start_fails, rx_retry_ms;	// starts the board refused; the next try (RX_RETRY_MS later)
+ 	bool rx_retry_wait;			// the last start was refused: wait for rx_retry_ms
++	uint32_t rx_flags_ms;			// the RX decoder's last opening flag: the channel-carrier hold
+ #if CONFIG_DUAL_WATCH
+ 	bool rx_packet_seen;
+ 	uint32_t rx_packet_ms, rx_packet_last_ms;
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+index 81fd7e1..442f56e 100644
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
-@@ -7054,9 +7054,9 @@
+@@ -7164,9 +7164,9 @@ static void aprs_rf_start(radio_sm_t *sm, uint32_t now_ms)
  	if (!aprs_rf_take(&sm->aprs_job, now_ms, false)) {
  		return;
  	}
@@ -73,7 +81,7 @@
  #if CONFIG_SCAN && CONFIG_DUAL_WATCH
  	if (dual_running(sm)) {
  		rx2_release(sm);	// the other receiver must be quiet while APRS has the transmitter
-@@ -7151,6 +7151,13 @@
+@@ -7261,6 +7261,13 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  		    now_ms - sm->aprs_quiet_ms < APRS_TNC_HOLD_MS) {
  			return;
  		}
@@ -87,7 +95,7 @@
  		sm->aprs_rand = sm->aprs_rand * 1103515245u + 12345u;
  		if ((sm->aprs_rand >> 24) > sm->aprs_job.persist) {
  			return;		// clear, but not our turn this slot
-@@ -7172,12 +7179,14 @@
+@@ -7282,12 +7289,14 @@ static void aprs_rf_service(radio_sm_t *sm, const radio_status_t *st, uint32_t n
  			(sm->aprs_job.narrow ? RADIO_BW_12K5 : RADIO_BW_25K);
  		uint8_t power = kiss ? sm->view.power : aprs_tx_power(sm->view.power);
  		const subtone_t *tone = kiss ? &sm->view.ch.tx_tone : &none;

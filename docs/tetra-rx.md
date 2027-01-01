@@ -10,19 +10,40 @@ Los identificadores del codeplug son 12 para TMO y 13 para DMO. Usan una etiquet
 
 Esta variante solo recibe TETRA. Bloquea PTT durante la sesión y silencia las comunicaciones cifradas. El firmware distribuido excluye tanto las tablas ETSI como el códec AMBE. El perfil conserva los modos de voz convencionales y prescinde de PPP, pasarela IP DMR y TLE. P25 Fase 2 y TX extendida siguen en sus propios perfiles. La selección de idioma incluye inglés y español.
 
+## LoRa APRS
+
+En el DM-32UV el flasher instala TETRA RX y LoRa APRS juntos. TETRA sigue siendo de solo recepción. La radio utiliza un único receptor de banda ancha para esos dos modos.
+
+1. Desde un canal FM en reposo, abre **Herramientas → LoRa APRS**. Sal del escaneo, de TETRA y del modo hotspot antes de abrirlo.
+2. Usa **#** para abrir las opciones. Elige 433,775 MHz, 439,9125 MHz o introduce una frecuencia personalizada. El módem usa SF12, 125 kHz y código 4/5. Ajusta el indicativo, SSID y la posición antes de enviar una baliza. El envío periódico empieza desactivado.
+3. Pulsa **OK** para ver una estación. En sus detalles, **#** abre un mensaje. La herramienta comparte la bandeja APRS y guarda sus opciones al salir del menú.
+4. Sal con **Atrás** para recuperar el canal. PTT queda bloqueado dentro de LoRa. El envío de datos respeta la inhibición de TX, los límites de banda y el estado de la batería. Usa únicamente frecuencias y potencias autorizadas para tu ubicación.
+
+La selección de RF A/B sigue a la detección de la placa. LoRa lee la salida del mezclador, usa el filtro ancho y repone los registros de audio y AFC al salir. Para transmitir usa la polaridad y la escala de desviación de la variante detectada. El código se enlaza en el perfil y utiliza la clave de ajustes 0x2111. Se conserva el tamaño del registro de ajustes y el área del códec.
+
+## Sintonía automática de APRS en FM
+
+En **Herramientas → APRS**, selecciona la frecuencia de paquetes y activa **Recepción APRS** y **Sintonía auto. APRS**. Al quedar en reposo el receptor pasa a la frecuencia APRS. Al pulsar PTT vuelve al canal de voz con sus tonos y desplazamiento. Al apagar cualquiera de las dos opciones deja de cambiar de frecuencia. Esta función no activa las balizas.
+
+La pantalla de estaciones muestra las coordenadas con la precisión recibida. Si se anuncia un canal de voz, permite copiarlo al VFO junto con el tono y el desplazamiento disponibles. Comprueba los valores antes de transmitir.
+
+## Procedencia y verificación
+
+Adaptación del código fuente de [M17Forge](https://github.com/pyopower/M17Forge) y del parche 0001-aprs-rx-auto-tune.patch. El transmisor conserva el crédito a Joachim Tapparel y gr-lora_sdr. Las pruebas de software cubren la polaridad A/B, tramas sintetizadas, mensajes y acuses, la exclusión entre receptores y el regreso al canal original. Queda por validar en un equipo físico la sensibilidad, la desviación radiada y el audio.
+
 ## Compilación y pruebas
 
 Usa la cadena C-SKY de este repositorio y el árbol dedicado que genera el constructor.
 
 ```sh
 python3 tools/build_current.py --tetra
-make -C build/tetra/tests/host run-tetra check-tetra-ui
+make -C build/tetra/tests/host run-tetra check-tetra-ui run-lora
 python3 build/tetra/tools/tetra_tables.py --self-test
 ```
 
 Para el DM-1801 Pro usa `python3 tools/build_current.py --tetra --tetra-board dm1801pro`. Su árbol es `build/tetra-dm1801pro`, con pantalla monocroma de 128 × 64 y sin las herramientas CW y de barrido del DM-32UV. El soporte de este modelo utiliza el controlador de la revisión base fijada por este repositorio. Comprueba tu variante y conserva el respaldo de fábrica.
 
-El receptor usa la salida de discriminador de 32 kHz de HR_C7000 y el filtro ancho de FD6818. En cada sintonía respeta el rango RX habilitado. Se reservan las claves RFKV 0x2000–0x200f y 0x2010 para evitar colisiones con prioridades de zona. Para liberar RAM, el receptor toma prestada la ventana del vocoder solo durante la sesión. Al terminar devuelve el módem y restablece el reloj.
+El receptor usa la salida de discriminador de 32 kHz de HR_C7000 y el filtro ancho de FD6818. En cada sintonía respeta el rango RX habilitado. Se reservan las claves RFKV 0x2100–0x210f y 0x2110. El receptor lee las memorias antiguas y las migra al volver a guardarlas. La imagen de inicio en 0x2000 se conserva. La búsqueda recorre cada banda en pasos de 12,5 kHz. Para buscar entre 440 y 470 MHz selecciona por separado 440–450, 450–460 y 460–470 MHz. Para liberar RAM, el receptor toma prestada la ventana del vocoder solo durante la sesión. Al terminar devuelve el módem y restablece el reloj.
 
 Las pruebas de host usan señales generadas. Antes de considerar este port validado en RF, comprueba con señales propias el nivel, la sincronización, la voz TMO y DMO, las pérdidas de muestras y la recuperación de FM y DMR tras salir. La ecualización parte del DM-32UV. Las otras placas requieren mediciones propias.
 

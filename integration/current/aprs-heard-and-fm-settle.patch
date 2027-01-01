@@ -1,0 +1,173 @@
+--- a/hal/hal_input.h
++++ b/hal/hal_input.h
+@@ -37,6 +37,7 @@
+ 	ACT_DGID_DOWN,		// YSF: the previous DG-ID
+ 	ACT_TALKAROUND,		// toggle direct TX on a split FM or DMR channel
+ 	ACT_BCAST_FM,		// broadcast receiver shortcut
++	ACT_APRS_HEARD,
+ 	ACT_COUNT
+ } input_action_t;
+ 
+--- a/core/input/keyassign.h
++++ b/core/input/keyassign.h
+@@ -49,6 +49,7 @@
+ 	KEYFN_DGID_DOWN,	// YSF: the previous DG-ID (CONFIG_YSF)
+ 	KEYFN_TALKAROUND,	// temporary direct TX on the receive frequency
+ 	KEYFN_BCAST_FM,		// temporary broadcast FM receiver
++	KEYFN_APRS_HEARD,	// 27, stations heard on receive
+ 	KEYFN_COUNT
+ } keyfn_t;
+ 
+--- a/core/input/keyassign.c
++++ b/core/input/keyassign.c
+@@ -33,11 +33,14 @@
+ #if CONFIG_BCAST_FM && CONFIG_VFO_FM
+ 	[KEYFN_BCAST_FM] = ACT_BCAST_FM,
+ #endif
++#if CONFIG_APRS_RX
++	[KEYFN_APRS_HEARD] = ACT_APRS_HEARD,
++#endif
+ };
+ 
+ bool keyassign_allowed(uint8_t fn, bool hold)
+ {
+-	if (fn >= KEYFN_COUNT) {
++	if (fn >= KEYFN_COUNT || (!CONFIG_APRS_RX && fn == KEYFN_APRS_HEARD)) {
+ 		return false;
+ 	}
+ 	if (fn == KEYFN_MONITOR_LATCH || fn == KEYFN_HEAR_ALL) {
+--- a/core/ui/ui_app.c
++++ b/core/ui/ui_app.c
+@@ -3207,7 +3207,7 @@
+ #endif
+ 	if (ev->gesture == GESTURE_LONG && ev->value != 0 && !digital_monitor_mode(view->ch.mode) &&
+ 	    ev->action != ACT_MONITOR_TOGGLE && ev->action != ACT_SCAN_SKIP && ev->action != ACT_TALKAROUND &&
+-	    ev->action != ACT_BCAST_FM)
++	    ev->action != ACT_BCAST_FM && ev->action != ACT_APRS_HEARD)
+ 		return;
+ 	if (ev->action == ACT_PTT)
+ 		ptt_held = ev->gesture == GESTURE_DOWN;	// PTT sends only DOWN and UP (raw edges)
+@@ -3314,6 +3314,12 @@
+ 			}
+ 			return;
+ #endif
++#if CONFIG_APRS_RX
++		case ACT_APRS_HEARD:
++			if (!ptt_held && view->state != RS_TX && stack[sp].scr != SCR_APRS_HEARD)
++				ui_push(SCR_APRS_HEARD, 0);
++			return;
++#endif
+ 		case ACT_SCAN_SKIP:
+ 			scan_skip_key();
+ 			return;
+--- a/core/ui/ui_menus.c
++++ b/core/ui/ui_menus.c
+@@ -9789,6 +9789,9 @@
+ #if CONFIG_BCAST_FM && CONFIG_VFO_FM
+ 					KEYFN_BCAST_FM,
+ #endif
++#if CONFIG_APRS_RX
++					KEYFN_APRS_HEARD,
++#endif
+ #if CONFIG_YSF
+ 					 KEYFN_DGID_UP, KEYFN_DGID_DOWN,
+ #endif
+@@ -9824,6 +9827,9 @@
+ #if CONFIG_BCAST_FM && CONFIG_VFO_FM
+ 					TRN(HOME_CHIP_BROADCAST_FM, "Broadcast FM"),
+ #endif
++#if CONFIG_APRS_RX
++					TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
++#endif
+ #if CONFIG_YSF
+ 					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
+ #endif
+@@ -9852,6 +9858,9 @@
+ #endif
+ #if CONFIG_BCAST_FM && CONFIG_VFO_FM
+ 					KEYFN_BCAST_FM,
++#endif
++#if CONFIG_APRS_RX
++					KEYFN_APRS_HEARD,
+ #endif
+ #if CONFIG_YSF
+ 					KEYFN_DGID_UP, KEYFN_DGID_DOWN,
+@@ -9886,6 +9895,9 @@
+ #endif
+ #if CONFIG_BCAST_FM && CONFIG_VFO_FM
+ 					TRN(HOME_CHIP_BROADCAST_FM, "Broadcast FM"),
++#endif
++#if CONFIG_APRS_RX
++					TRN(APRS_ROW_STATIONS_HEARD, "Stations heard"),
+ #endif
+ #if CONFIG_YSF
+ 					     TRN(KEYFN_VALUE_DGID_UP, "DG-ID up"), TRN(KEYFN_VALUE_DGID_DOWN, "DG-ID down"),
+--- a/tests/host/keyassignTest.c
++++ b/tests/host/keyassignTest.c
+@@ -160,6 +160,9 @@
+ #if CONFIG_BCAST_FM && CONFIG_VFO_FM
+ 		{ KEYFN_BCAST_FM, 26, ACT_BCAST_FM },
+ #endif
++#if CONFIG_APRS_RX
++		{ KEYFN_APRS_HEARD, 27, ACT_APRS_HEARD },
++#endif
+ 		{ KEYFN_SCAN_SKIP, 21, ACT_SCAN_SKIP }, { KEYFN_MONITOR_TOGGLE, 22, ACT_MONITOR_TOGGLE },
+ #if CONFIG_YSF
+ 		{ KEYFN_DGID_UP, 23, ACT_DGID_UP }, { KEYFN_DGID_DOWN, 24, ACT_DGID_DOWN },
+@@ -168,7 +171,7 @@
+ 	// Stored in the codeplug's slots: append only, so every value that shipped keeps its number
+ 	CHECK(KEYFN_DEFAULT == 0 && KEYFN_NONE == 1 && KEYFN_MONITOR == 2 && KEYFN_TALK_TARGET == 3 &&
+ 	      KEYFN_POWER == 4 && KEYFN_ZONE_UP == 5 && KEYFN_ZONE_DOWN == 6 && KEYFN_SCAN == 7 && KEYFN_EMERGENCY == 8);
+-	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20 && KEYFN_COUNT == 27);
++	CHECK(KEYFN_HEAR_ALL == 9 && KEYFN_MONITOR_LATCH == 10 && KEYFN_DMR_REPLAY == 20 && KEYFN_COUNT == 28);
+ 	CHECK(KEYFN_SCAN_SKIP == 21 && KEYFN_MONITOR_TOGGLE == 22 && KEYFN_DGID_UP == 23 && KEYFN_DGID_DOWN == 24);
+ 	for (unsigned i = 0; i < sizeof t / sizeof t[0]; i++) {
+ 		uint16_t s[KEYASSIGN_SLOTS] = { 0 };
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -6298,8 +6298,11 @@
+ 	bool active, sync = false, rejected = false;
+ #if CONFIG_BCAST_FM
+ 	if (sm->view.bcast && sc->kind == SCAN_VFO) {
+-		if (!sm->view.bcast_fault && sm->view.bcast_khz == 0 &&
+-		    now_ms - sc->tuned_ms < RADIO_BCAST_SCAN_TUNE_MS)
++		// The tuner can report the new channel before its RSSI has settled.
++		// Accept a station immediately, but sample again before skipping a quiet first read.
++		uint32_t age = now_ms - sc->tuned_ms;
++		if (sc->phase == SCAN_PH_LISTEN && !sm->view.bcast_fault &&
++		    ((!sm->view.bcast_khz && age < RADIO_BCAST_SCAN_TUNE_MS) || (!carrier && age < 100u)))
+ 			return;
+ 		active = carrier;
+ 	} else
+--- a/tests/host/radioListenBandsTest.c
++++ b/tests/host/radioListenBandsTest.c
+@@ -1139,6 +1139,17 @@
+ 	run(RADIO_POLL_MS);
+ 	CHECK(sm.view.scan_phase == SCAN_PH_HOLD && sm.view.state == RS_RX && bc.audio && bc.khz == 88100);
+ 	req(RREQ_SCAN, RSCAN_STOP);
++
++	// The frequency is ready immediately but the station level arrives at the fourth poll.
++	bc.settle_ms = 0;
++	bc.rssi = 5;
++	req(RREQ_VFO_SET, 107900000);
++	scan_range(88100000, 107900000);
++	run(75);
++	bc.rssi = 70;
++	run(25);
++	CHECK(bc.khz == 88100 && sm.view.scan_phase == SCAN_PH_HOLD && bc.audio);
++	req(RREQ_SCAN, RSCAN_STOP);
+ 
+ 	// A manually entered off-grid frequency should not shift the scan's channel grid.
+ 	bc.settle_ms = 0;
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1762,6 +1762,9 @@
+ #if CONFIG_TALKAROUND
+ 	  " ok"
+ #endif
++#if CONFIG_APRS_RX
++	  " ok"
++#endif
+ 	  , "ok", "set47=0", 1,
+ 	  false },
+ 	{ "K top key hold: TG name / number after call back", "ok 7 8 up ok ok ok ok ok ok ok ok ok ok ok ok", "ok",

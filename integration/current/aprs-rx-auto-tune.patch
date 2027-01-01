@@ -1,0 +1,1744 @@
+diff --git a/core/aprs/aprs.c b/core/aprs/aprs.c
+--- a/core/aprs/aprs.c
++++ b/core/aprs/aprs.c
+@@ -51,6 +51,9 @@
+ 	uint8_t f = s->aprs_flags, f2 = s->aprs_flags2;
+ 	c->tx_on = (f & SETTINGS_APRS_TX) != 0;
+ 	c->smart = (f & SETTINGS_APRS_SMART) != 0;
++	c->advertise_voice = (s->lora_uncompressed & 2u) != 0;
++	c->omit_altitude = (s->lora_uncompressed & 4u) != 0;
++	c->rx_auto_tune = (s->lora_uncompressed & 8u) != 0;
+ 	c->compressed = (f & SETTINGS_APRS_COMPRESSED) != 0;
+ 	c->after_ptt = (f & SETTINGS_APRS_AFTER_PTT) != 0;
+ 	c->boot = (f & SETTINGS_APRS_BOOT) != 0;
+@@ -91,6 +94,8 @@
+ static void cfg_to_settings(const aprs_cfg_t *c, settings_t *s)
+ {
+ 	position_cfg_store(s);
++	s->lora_uncompressed = (s->lora_uncompressed & ~14u) | (c->advertise_voice ? 2u : 0u) |
++		(c->omit_altitude ? 4u : 0u) | (c->rx_auto_tune ? 8u : 0u);
+ 	s->aprs_flags = (uint8_t)((c->tx_on ? SETTINGS_APRS_TX : 0) | (c->smart ? SETTINGS_APRS_SMART : 0) |
+ 				  (c->compressed ? SETTINGS_APRS_COMPRESSED : 0) |
+ 				  (c->after_ptt ? SETTINGS_APRS_AFTER_PTT : 0) | (c->boot ? SETTINGS_APRS_BOOT : 0) |
+@@ -232,6 +237,7 @@
+ 	}
+ 
+ 	LOCK();
++	aprs_s.v.voice = r->voice;
+ 	aprs_s.now = now_ms;
+ 	aprs_ax25_tick(now_ms);
+ #if CONFIG_APRS_DMR
+@@ -332,6 +338,7 @@
+ 	LOCK();
+ 	*v = aprs_s.v;
+ 	aprs_ax25_view(v);
++	v->ambiguity = position_ambiguity();
+ 	UNLOCK();
+ }
+ 
+diff --git a/core/aprs/aprs.h b/core/aprs/aprs.h
+--- a/core/aprs/aprs.h
++++ b/core/aprs/aprs.h
+@@ -19,6 +19,7 @@
+ #include <stddef.h>
+ #include "config.h"
+ #include "aprs/ax25.h"
++#include "aprs/aprs_fmt.h"
+ #include "position/position.h"
+ 
+ #define APRS_TOCALL		"APZRDF"	// destination: the experimental APZ block (docs/spec/aprs.md 4.2)
+@@ -52,6 +53,9 @@
+ 	uint8_t ssid;
+ 	char sym_table, sym_code;
+ 	uint8_t path;		// aprs_path_t
++	bool advertise_voice;
++	bool omit_altitude;
++	bool rx_auto_tune;	// listen temporarily on the packet frequency while RX is enabled
+ 	bool compressed;
+ 	bool messaging;		// we take messages
+ 	uint16_t interval_s;	// 0 = none
+@@ -99,6 +103,8 @@
+ 	char call[AX25_CALL_LEN + 4];	// "Q0TST-7", "" = none
+ 	uint8_t block;		// aprs_block_t for RF
+ 	uint32_t freq_hz;
++	aprs_voice_t voice;
++	uint8_t ambiguity;
+ 	uint8_t pos_src;	// position_src_t in use
+ 	bool pos_valid;
+ 	bool dmr_ready;		// a DMR transmit channel and own DMR ID are available
+@@ -130,6 +136,8 @@
+ 	bool direct;		// heard without a digipeater
+ 	bool has_pos;
+ 	int32_t lat, lon;
++	aprs_voice_t voice;
++	uint8_t ambiguity;
+ 	uint32_t pos_ms;	// when the position was heard (heard_ms moves on with every packet; the position only with one)
+ 	char sym_table, sym_code;
+ 	uint16_t course, speed_kn;
+@@ -149,6 +157,7 @@
+ // --- The radio task ---
+ 
+ typedef struct {
++	aprs_voice_t voice;
+ 	bool fm_rx;		// receiving FM (the receive path's audio is worth demodulating)
+ 	uint32_t rx_hz;		// on this frequency: APRS receive runs only on the APRS frequency
+ 	bool sonde_rx;		// receive-only FM memory in the meteorological band
+@@ -215,6 +224,15 @@
+ void aprs_rx_audio(const int16_t *s, size_t n, uint32_t now_ms);
+ // A decoded AX.25 frame (without the FCS): from the demodulator, or the tests
+ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms);
++#if CONFIG_LORA_TX
++// Messages by LoRa APRS (docs/spec/lora.md), for the tool that has that channel. While on, a new message and the acks of
++// what comes by aprs_lora_rx wait for aprs_lora_take instead of the AFSK queue. Off: a message under way is given up
++void aprs_lora_link(bool on);
++// A packet heard, as text ("CALL>DEST,PATH:information"): update Heard and the shared inbox
++void aprs_lora_rx(const char *line, size_t n, uint32_t now_ms);
++// The next packet to send, as text, by path ("" none); its length, 0 when nothing is due. It counts as a try
++size_t aprs_lora_take(const char *path, char *out, size_t max, uint32_t now_ms);
++#endif
+ // A DMR caller's position (ETSI GPS Info) for the station list: named by its alias's callsign, else its DMR ID.
+ // Any task. Not gated or sent anywhere: the list only
+ void aprs_dmr_heard(uint32_t id, const char *alias, int32_t lat, int32_t lon, uint32_t now_ms);
+diff --git a/core/aprs/aprs_ax25.c b/core/aprs/aprs_ax25.c
+--- a/core/aprs/aprs_ax25.c
++++ b/core/aprs/aprs_ax25.c
+@@ -478,12 +478,14 @@
+ 	r.pos.lon = f->lon;
+ 	r.pos.course = f->course == 0xFFFFu ? APRS_COURSE_NONE : (f->course == 0 ? 360u : f->course);
+ 	r.pos.speed_kn = aprs_kmh_to_kn(f->speed_kmh);
+-	r.pos.alt_m = f->alt_m;
++	r.pos.alt_m = aprs_s.cfg.omit_altitude ? APRS_ALT_NONE : f->alt_m;
+ 	r.pos.sym_table = aprs_s.cfg.sym_table;
+ 	r.pos.sym_code = aprs_s.cfg.sym_code;
+ 	r.compressed = aprs_s.cfg.compressed;
+ 	r.messaging = aprs_s.cfg.messaging;
+-	r.ambiguity = aprs_s.cfg.compressed ? 0 : position_ambiguity();
++	r.ambiguity = position_ambiguity();
++	if (aprs_s.cfg.advertise_voice)
++		r.voice = aprs_s.v.voice;
+ 	r.comment = aprs_s.comment;
+ 	return aprs_build_position(&r, aprs_s.info, sizeof(aprs_s.info));
+ }
+@@ -546,7 +548,6 @@
+ {
+ 	aprs_s.host_tokens = HOST_BURST;
+ 	aprs_s.host_refill_ms = now_ms;
+-	aprs_s.msg_seq = (uint16_t)(now_ms % 900u);
+ }
+ 
+ void aprs_ax25_poll(uint32_t now_ms)
+@@ -600,6 +601,11 @@
+ 		aprs_changed();
+ 		return;
+ 	}
++#if CONFIG_LORA_TX
++	if (aprs_s.out.lora) {
++		return;
++	}
++#endif
+ 	if (aprs_s.block != APRS_OK) {
+ 		return;
+ 	}
+@@ -697,6 +703,8 @@
+ 	s->count++;
+ 	if (p->has_pos && p->type != APRS_T_OBJECT && p->type != APRS_T_ITEM) {	// an object's position isn't its sender's
+ 		s->has_pos = true;
++		s->voice = p->voice;
++		s->ambiguity = p->ambiguity;
+ 		s->lat = p->pos.lat;
+ 		s->lon = p->pos.lon;
+ 		s->pos_ms = aprs_s.now;
+@@ -799,6 +807,15 @@
+ 		m->ms = aprs_s.now;
+ 		aprs_changed();
+ 	}
++#if CONFIG_LORA_TX
++	if (aprs_s.lora_in) {
++		if (p->msgno[0]) {
++			memcpy(aprs_s.lora_ack_to, from, sizeof(aprs_s.lora_ack_to));
++			memcpy(aprs_s.lora_ack, p->msgno, sizeof(aprs_s.lora_ack));
++		}
++		return;
++	}
++#endif
+ 	if (p->msgno[0] != '\0' && aprs_s.block == APRS_OK) {
+ 		size_t n = aprs_build_ack(from, p->msgno, false, aprs_s.info, sizeof(aprs_s.info));
+ 		if (n != 0) {
+@@ -873,6 +890,92 @@
+ 	aprs_changed();
+ 	UNLOCK();
+ }
++
++#if CONFIG_LORA_TX
++void aprs_lora_link(bool on)
++{
++	LOCK();
++	if (!on) {
++		aprs_s.lora_ack[0] = '\0';
++		if (aprs_s.out.lora && aprs_s.out.active) {
++			aprs_s.out.active = false;
++			aprs_changed();
++		}
++	}
++	aprs_s.lora = on;
++	UNLOCK();
++}
++
++void aprs_lora_rx(const char *line, size_t n, uint32_t now_ms)
++{
++	ax25_frame_t f;
++	aprs_parsed_t p;
++	if (!ax25_from_tnc2(line, n, &f) || f.info_len == 0 || !aprs_parse(&f.dst, f.info, f.info_len, &p)) {
++		return;
++	}
++	LOCK();
++	aprs_s.now = now_ms;
++	if (aprs_s.lora && (!aprs_s.me_ok || !ax25_addr_equal(&f.src, &aprs_s.me))) {
++		aprs_s.lora_in = true;
++		if (p.has_pos)
++			station_update(&f, &p);
++		if (aprs_s.me_ok && p.type == APRS_T_MESSAGE) {
++			message_in(&f, &p);
++		} else if (aprs_s.me_ok && p.type == APRS_T_THIRD_PARTY) {
++			third_party_in(&f);
++		}
++		aprs_s.lora_in = false;
++	}
++	UNLOCK();
++}
++
++size_t aprs_lora_take(const char *path, char *out, size_t max, uint32_t now_ms)
++{
++	size_t n = 0, k;
++	LOCK();
++	if (!aprs_s.me_ok || !aprs_s.lora) {
++		UNLOCK();
++		return 0;
++	}
++	aprs_s.now = now_ms;
++	if (aprs_s.lora_ack[0] != '\0') {
++		n = aprs_build_ack(aprs_s.lora_ack_to, aprs_s.lora_ack, false, aprs_s.info, sizeof(aprs_s.info));
++		aprs_s.lora_ack[0] = '\0';
++	} else if (aprs_s.out.active && aprs_s.out.lora && !aprs_s.out.acked && aprs_s.out.tries < APRS_MSG_TRIES &&
++		   (int32_t)(aprs_s.now - aprs_s.out.next_ms) >= 0) {
++		n = aprs_build_message(aprs_s.out.to, aprs_s.out.text, aprs_s.out.msgno, aprs_s.info, sizeof(aprs_s.info));
++		aprs_s.out.tries++;
++		aprs_s.out.next_ms = aprs_s.now + (MSG_RETRY_MS << (aprs_s.out.tries - 1u));
++		if (!aprs_s.out.want_ack) {
++			aprs_s.out.active = false;
++		}
++		aprs_changed();
++	}
++	if (n != 0) {
++		char me[AX25_CALL_LEN + 4];
++		addr_text(&aprs_s.me, me);
++		const char *part[] = { me, ">" APRS_TOCALL, path[0] != '\0' ? "," : "", path, ":" };
++		size_t at = 0;
++		for (uint8_t i = 0; i < sizeof(part) / sizeof(part[0]) && at < max; i++) {
++			k = strlen(part[i]);
++			if (at + k + n >= max) {
++				at = max;
++				break;
++			}
++			memcpy(out + at, part[i], k);
++			at += k;
++		}
++		if (at < max) {
++			memcpy(out + at, aprs_s.info, n);
++			at += n;
++			out[at] = '\0';
++		}
++		n = at < max ? at : 0u;
++	}
++	UNLOCK();
++	return n;
++}
++#endif
+ 
+ static void demod_frame(const uint8_t *frame, size_t n, void *ctx)
+ {
+@@ -1293,16 +1396,27 @@
+ 		xl += cn;
+ 	}
+ 	LOCK();
+-	if (rf_block() != APRS_OK) {
++#if CONFIG_LORA_TX
++	bool lora = aprs_s.lora;
++#else
++	const bool lora = false;
++#endif
++	if (lora ? !aprs_s.me_ok : rf_block() != APRS_OK) {
+ 		UNLOCK();
+ 		return false;
+ 	}
+ 	memset(&aprs_s.out, 0, sizeof(aprs_s.out));
++#if CONFIG_LORA_TX
++	aprs_s.out.lora = lora;
++#endif
+ 	aprs_s.out.active = true;
+ 	aprs_s.out.want_ack = (flags & APRS_MSG_ACK) != 0;
+ 	ax25_addr_format(&x, false, aprs_s.out.to);
+ 	memcpy(aprs_s.out.text, text, xl + 1u);
+ 	if (aprs_s.out.want_ack) {
++		if (aprs_s.msg_seq == 0) {	// the first since power-up: not the number the last first one had
++			aprs_s.msg_seq = (uint16_t)(aprs_s.now % 900u);
++		}
+ 		aprs_s.msg_seq = (uint16_t)(aprs_s.msg_seq % 999u + 1u);
+ 		uint16_t s = aprs_s.msg_seq;
+ 		char d[4];
+diff --git a/core/aprs/aprs_fmt.c b/core/aprs/aprs_fmt.c
+--- a/core/aprs/aprs_fmt.c
++++ b/core/aprs/aprs_fmt.c
+@@ -155,6 +155,36 @@
+ 	put_c(o, hemi);
+ }
+ 
++void aprs_coord_text(char out[12], int32_t coordinate, bool longitude, uint8_t ambiguity)
++{
++	out_t o = { out, 0, 12, false };
++	put_coord(&o, coordinate, longitude, ambiguity);
++	finish(&o);
++}
++
++static void put_voice(out_t *o, const aprs_voice_t *v)
++{
++	if (v->hz < 100000000 || v->hz >= 1000000000)
++		return;
++	put_u(o, v->hz / 1000000u, 3);
++	put_c(o, '.');
++	put_u(o, v->hz / 1000u % 1000u, 3);
++	put_s(o, "MHz", 3);
++	if (v->dcs || v->tone) {
++		put_s(o, v->dcs ? " D" : " T", 2);
++		uint16_t code = v->tone;
++		if (v->dcs)
++			code = ((code >> 6) & 7u) * 100u + ((code >> 3) & 7u) * 10u + (code & 7u);
++		put_u(o, code, 3);
++	}
++	if (v->has_offset) {
++		put_c(o, ' ');
++		put_c(o, v->offset < 0 ? '-' : '+');
++		put_u(o, v->offset < 0 ? -v->offset : v->offset, 3);
++	}
++	put_c(o, ' ');
++}
++
+ static void put_altitude(out_t *o, int32_t alt_m)
+ {
+ 	if (alt_m == APRS_ALT_NONE) {
+@@ -176,7 +206,7 @@
+ 	const aprs_pos_t *p = &r->pos;
+ 	bool cse = p->course != APRS_COURSE_NONE && p->speed_kn != APRS_SPEED_NONE;
+ 	put_c(&o, r->messaging ? '=' : '!');
+-	if (r->compressed) {
++	if (r->compressed && !r->ambiguity) {
+ 		char b[4];
+ 		// truncated, as the reference's worked example (chapter 9) does
+ 		uint32_t y = (uint32_t)((380926LL * (900000000LL - p->lat)) / APRS_DEG);
+@@ -220,6 +250,7 @@
+ 			put_u(&o, p->speed_kn > 999u ? 999u : p->speed_kn, 3);
+ 		}
+ 	}
++	put_voice(&o, &r->voice);
+ 	put_altitude(&o, p->alt_m);
+ 	put_s(&o, r->comment, APRS_COMMENT_MAX);
+ 	return finish(&o);
+@@ -362,6 +393,8 @@
+ 		if (!parse_coord(s, false, &q->lat) || !parse_coord(s + 9, true, &q->lon) || !table_char(s[8])) {
+ 			return false;
+ 		}
++		for (unsigned i = 2; i <= 6; i++)
++			p->ambiguity += s[i] == ' ';
+ 		q->sym_table = s[8];
+ 		q->sym_code = s[18];
+ 		used = 19;
+@@ -464,6 +497,13 @@
+ 		}
+ 	}
+ 	aprs_pos_t *q = &p->pos;
++	uint8_t ambiguity = 0;
++	for (int i = 5; i >= 2; --i) {
++		if (dst->call[i] != 'K' && dst->call[i] != 'L' && dst->call[i] != 'Z')
++			break;
++		ambiguity++;
++	}
++	p->ambiguity = ambiguity;
+ 	uint32_t lat_deg = d[0] * 10u + d[1], lat_min = d[2] * 10u + d[3], lat_hun = d[4] * 10u + d[5];
+ 	if (lat_deg > 90u || lat_min >= 60u) {
+ 		return false;
+@@ -487,6 +527,16 @@
+ 	int lon_hun = (uint8_t)s[3] - 28;
+ 	if (lon_deg < 0 || lon_deg > 180 || lon_min < 0 || lon_min >= 60 || lon_hun < 0 || lon_hun > 99) {
+ 		return false;
++	}
++	if (ambiguity) {
++		static const int cell[] = { 1, 10, 100, 1000, 6000 };
++		int width = cell[ambiguity];
++		int lat_center = (int)(lat_min * 100 + lat_hun) / width * width + width / 2;
++		int lon_center = (lon_min * 100 + lon_hun) / width * width + width / 2;
++		lat = (int64_t)lat_deg * APRS_DEG + (int64_t)lat_center * APRS_DEG / 6000;
++		q->lat = (int32_t)(bit[3] ? lat : -lat);
++		lon_min = lon_center / 100;
++		lon_hun = lon_center % 100;
+ 	}
+ 	int64_t lon = (int64_t)lon_deg * APRS_DEG + ((int64_t)lon_min * 100 + lon_hun) * APRS_DEG / 6000;
+ 	q->lon = (int32_t)(bit[5] ? -lon : lon);	// char 6: P-Z west
+@@ -576,6 +626,43 @@
+ 	}
+ }
+ 
++static int three_digits(const char *s)
++{
++	return digit(s[0]) && digit(s[1]) && digit(s[2]) ?
++		(s[0] - '0') * 100 + (s[1] - '0') * 10 + s[2] - '0' : -1;
++}
++
++static void parse_voice(const char *s, size_t n, aprs_voice_t *v)
++{
++	if (!s || n < 10 || s[3] != '.' || memcmp(s + 7, "MHz", 3))
++		return;
++	int mhz = three_digits(s), khz = three_digits(s + 4);
++	if (mhz < 100 || khz < 0)
++		return;
++	v->hz = (uint32_t)mhz * 1000000u + (uint32_t)khz * 1000u;
++	for (size_t i = 10; i < n;) {
++		if (s[i] == ' ' || (uint8_t)s[i] == 0xa0) { i++; continue; }
++		if (i + 2 <= n && (uint8_t)s[i] == 0xc2 && (uint8_t)s[i+1] == 0xa0) { i += 2; continue; }
++		if (i + 4 > n)
++			break;
++		int value = three_digits(s + i + 1);
++		if (value < 0)
++			break;
++		if (s[i] == 'T') {
++			v->dcs = false;
++			v->tone = (uint16_t)value;
++		} else if ((s[i] == 'D' || s[i] == 'd') && s[i+1] <= '7' && s[i+2] <= '7' && s[i+3] <= '7') {
++			v->dcs = true;
++			v->tone = (value / 100) * 64 + (value / 10 % 10) * 8 + value % 10;
++		} else if (s[i] == '-' || s[i] == '+') {
++			v->has_offset = true;
++			v->offset = s[i] == '-' ? -value : value;
++		} else
++			break;
++		i += 4;
++	}
++}
++
+ bool aprs_parse(const ax25_addr_t *dst, const uint8_t *info, size_t n, aprs_parsed_t *p)
+ {
+ 	memset(p, 0, sizeof(*p));
+@@ -669,6 +756,8 @@
+ 	default:
+ 		break;
+ 	}
++	if (p->has_pos)
++		parse_voice(p->text, p->text_len, &p->voice);
+ 	return true;
+ }
+ 
+diff --git a/core/aprs/aprs_fmt.h b/core/aprs/aprs_fmt.h
+--- a/core/aprs/aprs_fmt.h
++++ b/core/aprs/aprs_fmt.h
+@@ -31,6 +31,16 @@
+ 	char sym_code;
+ } aprs_pos_t;
+ 
++typedef struct {
++	uint32_t hz;
++	uint16_t tone; // APRS Tnnn, integer portion of the CTCSS frequency
++	int16_t offset; // signed 10 kHz units
++	bool has_offset;
++	bool dcs; // tone is an octal DCS code when set
++} aprs_voice_t;
++
++void aprs_coord_text(char out[12], int32_t coordinate, bool longitude, uint8_t ambiguity);
++
+ // --- Our reports ---
+ 
+ typedef struct {
+@@ -38,6 +48,7 @@
+ 	bool compressed;	// base-91 compressed position (13 characters, about 0.3 m resolution)
+ 	bool messaging;		// '=' (we take messages) rather than '!'
+ 	uint8_t ambiguity;	// uncompressed only: 0..4 trailing digits blanked (about 1 nm .. 60 nm)
++	aprs_voice_t voice;
+ 	const char *comment;	// NULL or "" for none; cut at APRS_COMMENT_MAX
+ } aprs_report_t;
+ 
+@@ -67,6 +78,8 @@
+ 	char addressee[APRS_ADDRESSEE_LEN + 1];		// message: trailing spaces removed
+ 	char msgno[APRS_MSGNO_MAX + 1];			// message: "" if none
+ 	bool ack, rej;		// the message is an ack / reject of msgno
++	aprs_voice_t voice;
++	uint8_t ambiguity;
+ 	uint8_t mice_msg;	// Mic-E message: 0..6 = M0 off duty .. M6 priority, 7 = emergency; custom C0..C6 = 8..14
+ 	const char *text;	// comment, status or message text (points into the info field), NUL not guaranteed
+ 	uint16_t text_len;
+diff --git a/core/aprs/aprs_int.h b/core/aprs/aprs_int.h
+--- a/core/aprs/aprs_int.h
++++ b/core/aprs/aprs_int.h
+@@ -61,7 +61,14 @@
+ 		uint32_t next_ms;
+ 		bool acked;
+ 		bool want_ack;
++#if CONFIG_LORA_TX
++		bool lora;		// goes out by aprs_lora_take only
++#endif
+ 	} out;
++#if CONFIG_LORA_TX
++	bool lora, lora_in;		// the LoRa tool is open; the packet being taken came by it
++	char lora_ack_to[AX25_CALL_LEN + 4], lora_ack[APRS_MSGNO_MAX + 1];	// the ack to send, "" none
++#endif
+ 	uint16_t msg_seq;
+ 	uint8_t ring[OUT_RING];
+ 	uint16_t r_head, r_len;
+diff --git a/core/radio/radio.h b/core/radio/radio.h
+--- a/core/radio/radio.h
++++ b/core/radio/radio.h
+@@ -727,6 +727,7 @@
+ void radio_req_rds_leave(void);			// end a visit to another station's traffic news (radio_rds.h)
+ void radio_req_bcast_toggle(void);		// listen to broadcast FM, then return to the channel or VFO
+ #endif
++void radio_req_vfo_repeater(uint32_t hz, int16_t offset_10khz, uint16_t tone_x10);
+ void radio_req_vfo_set(uint32_t hz);		// RX frequency; TX keeps a split's offset where it can transmit, else = RX
+ void radio_req_vfo_tx(uint32_t hz);		// the VFO's TX frequency (split), 0 = simplex; in the VFO only
+ // Copy to VFO: what is in effect on the channel now (temporary changes too) becomes the VFO's own settings and the VFO
+diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
+--- a/core/radio/radio_sm.c
++++ b/core/radio/radio_sm.c
+@@ -1208,6 +1208,11 @@
+ 		sm->view.ch.rx_only = sm->view.vfo_am || sm->view.ch.mode == RADIO_MODE_AUTO || sm->vfo_ch.rx_only;
+ #endif
+ 	radio_apply_nfm_rx(&sm->view.ch);
++#if CONFIG_APRS_RX
++	// The VFO's TX permissions belong to the saved voice channel.
++	if (sm->aprs_rx_overlay)
++		sm->view.ch.rx_only = true;
++#endif
+ 	if (radio_listen_band(sm->view.ch.rx_hz)) {
+ 		// Analog reception there, whatever the channel says; the VFO stays FM when it leaves the band. The channel's
+ 		// own mode follows, so FM there is not a temporary change (dual watch brings a pane back already FM)
+@@ -7193,9 +7198,62 @@
+ #endif
+ 
+ #if CONFIG_APRS
++#if CONFIG_APRS_RX
++static void aprs_rx_restore(radio_sm_t *sm, uint32_t now_ms)
++{
++	if (!sm->aprs_rx_overlay)
++		return;
++	sm->aprs_rx_overlay = false;
++	sm->view.ch = sm->aprs_rx_saved;
++	sm->view.talkaround = sm->aprs_rx_reverse;
++	tune(sm, now_ms);
++}
++
++static void aprs_rx_auto_tune(radio_sm_t *sm, uint32_t now_ms)
++{
++	if (sm->aprs_phase != APRS_RF_OFF || sm->ptt || sm->hotspot || sm->view.state == RS_TX ||
++	    sm->view.scan || sm->view.bcast || sm->view.am || sm->view.vfo_am || sm->view.monitor ||
++	    sm->power_off_req || (!sm->aprs_rx_overlay && sm->view.state != RS_IDLE))
++		return;
++#if CONFIG_TONE_SCAN
++	if (tone_scan_active(sm))
++		return;
++#endif
++#if CONFIG_SATELLITE_TLE
++	if (sm->satellite_session || sm->satellite_pending)
++		return;
++#endif
++#if CONFIG_TETRA
++	if (radio_mode_tetra(sm->view.ch.mode) || radio_tetra_requested() || radio_tetra_running())
++		return;
++#endif
++	aprs_cfg_t cfg;
++	aprs_get_cfg(&cfg);
++	uint32_t hz = cfg.rx_on && cfg.rx_auto_tune ? aprs_cfg_freq(&cfg) : 0;
++	radio_bw_t bw = cfg.narrow ? RADIO_BW_12K5 : RADIO_BW_25K;
++	if (sm->aprs_rx_overlay && hz == sm->view.ch.rx_hz && bw == sm->view.ch.bw)
++		return;
++	aprs_rx_restore(sm, now_ms);
++	if (!hz || !board_in_band(hz, false) ||
++	    (sm->view.ch.mode == RADIO_MODE_FM && radio_rx_frequency(&sm->view) == hz))
++		return;
++	sm->aprs_rx_saved = sm->view.ch;
++	sm->aprs_rx_reverse = sm->view.talkaround;
++	sm->aprs_rx_overlay = true;
++	sm->view.talkaround = false;
++	sm->view.ch = (channel_t){ .rx_hz = hz, .tx_hz = hz, .mode = RADIO_MODE_FM,
++				      .bw = bw, .rx_only = true };
++	if (!tune(sm, now_ms))
++		aprs_rx_restore(sm, now_ms);
++}
++#endif
++
+ // Every poll, before anything else: the engine, the "after PTT" trigger, a transmission to start
+ static void aprs_poll(radio_sm_t *sm, uint32_t now_ms)
+ {
++#if CONFIG_APRS_RX
++	aprs_rx_auto_tune(sm, now_ms);
++#endif
+ 	bool tx_now = sm->view.state == RS_TX && !sm->tx_no_ptt;
+ #if CONFIG_APRS_AFSK
+ 	tx_now = tx_now && sm->aprs_phase == APRS_RF_OFF;
+@@ -7209,7 +7267,31 @@
+ #if CONFIG_APRS_AFSK
+ 	r.fm_rx = sm->aprs_phase == APRS_RF_OFF && sm->view.ch.mode == RADIO_MODE_FM && !sm->hotspot &&
+ 		  !sm->view.am && !sm->view.bcast && sm->view.state != RS_TX;
+-	r.rx_hz = sm->view.ch.rx_hz;
++	r.rx_hz = radio_rx_frequency(&sm->view);
++	const channel_t *voice_ch = &sm->view.ch;
++	bool reverse = radio_fm_reverse(&sm->view);
++#if CONFIG_APRS_RX
++	if (sm->aprs_rx_overlay) {
++		voice_ch = &sm->aprs_rx_saved;
++		reverse = CONFIG_TALKAROUND && sm->aprs_rx_reverse;
++	}
++#endif
++	if (voice_ch->mode == RADIO_MODE_FM && !sm->view.am && !sm->view.bcast &&
++	    !voice_ch->rx_only && !sm->hotspot) {
++		r.voice.hz = reverse ? voice_ch->tx_hz : voice_ch->rx_hz;
++		const subtone_t *tone = reverse ? &voice_ch->rx_tone : &voice_ch->tx_tone;
++		if (tone->type == TONE_CTCSS)
++			r.voice.tone = tone->value / 10;
++		else if (tone_is_dcs(tone)) {
++			r.voice.tone = tone->value;
++			r.voice.dcs = true;
++		}
++		int64_t split = (int64_t)(reverse ? voice_ch->rx_hz : voice_ch->tx_hz) - r.voice.hz;
++		if (split && split % 10000 == 0 && split >= -9990000 && split <= 9990000) {
++			r.voice.has_offset = true;
++			r.voice.offset = split / 10000;
++		}
++	}
+ #if CONFIG_APRS_RX
+ 	r.sonde_rx = r.fm_rx && sm->view.ch.rx_only && !sm->view.scan &&
+ 		r.rx_hz >= 400150000u && r.rx_hz <= 406000000u;
+@@ -9956,6 +10038,10 @@
+ 
+ static void reload(radio_sm_t *sm, uint32_t now_ms)
+ {
++#if CONFIG_APRS_RX
++	// A codeplug reload can arrive without a UI request. Do not leave a stale channel to restore.
++	aprs_rx_restore(sm, now_ms);
++#endif
+ 	settings_t *st = &st_copy;
+ 	roam_cancel(sm, now_ms);	// back to the site the search started from first
+ 	settings_read(st);
+@@ -12153,6 +12239,12 @@
+ #endif
+ #if CONFIG_MONITOR_SCAN
+ 	if (req->type == RREQ_MONITOR_SCAN) {
++#if CONFIG_APRS_RX
++		if (sm->aprs_rx_overlay) {
++			aprs_rf_abort(sm, now_ms);
++			aprs_rx_restore(sm, now_ms);
++		}
++#endif
+ 		monitor_command(sm, req->arg, now_ms);
+ 		return;
+ 	}
+@@ -12185,6 +12277,12 @@
+ 	// channel, so it neither gives way to nor cancels anything either
+ 	bool alert = req->type == RREQ_BEEP || req->type == RREQ_VIBRATE || req->type == RREQ_VOLUME ||
+ 		     req->type == RREQ_VOLUME_OVERRIDE || req->type == RREQ_VOLUME_HOLD;
++#if CONFIG_APRS_RX
++	if (!alert && sm->aprs_rx_overlay && req->type != RREQ_SETTINGS && req->type != RREQ_DMR_FOCUS) {
++		aprs_rf_abort(sm, now_ms);
++		aprs_rx_restore(sm, now_ms);
++	}
++#endif
+ #if CONFIG_CW
+ 	if (req->type == RREQ_CW_TOOL) {
+ 		cw_tool_request(sm, (uint32_t)req->arg, now_ms);
+@@ -12335,6 +12433,28 @@
+ 		if (busy || !VFO_AVAILABLE || req->arg <= 0 || !board_in_band((uint32_t)req->arg, false)) {
+ 			break;
+ 		}
++#if CONFIG_APRS_RX && CONFIG_VFO_FM
++		if (req->arg2 & RADIO_VFO_REPEATER) {
++			int16_t offset = (int16_t)(req->arg2 & 0xffffu);
++			int64_t tx = (int64_t)req->arg + (int32_t)offset * 10000;
++			uint16_t tone = (uint16_t)((req->arg2 & ~RADIO_VFO_REPEATER) >> 16);
++			subtone_t txtone = { (tone & 0x4000u) ? TONE_DCS : tone ? TONE_CTCSS : TONE_NONE,
++					      tone & 0x3fffu };
++			if (board_nfm_rx_only((uint32_t)req->arg) || tx <= 0 || tx > UINT32_MAX ||
++			    !board_in_band((uint32_t)tx, true) || (tone && !tones_standard(&txtone)))
++				break;
++			vfo_set_hz(sm, (uint32_t)req->arg);
++			sm->vfo_ch.tx_hz = (uint32_t)tx;
++			sm->vfo_ch.tx_tone = txtone;
++			sm->vfo_ch.mode = RADIO_MODE_FM;
++			sm->view.talkaround = false;
++#if CONFIG_AM_RX
++			sm->vfo_am_mask &= (uint8_t)~(1u << sm->view.vfo_index);
++#endif
++			enter_vfo(sm, now_ms);
++			break;
++		}
++#endif
+ 		vfo_set_hz(sm, (uint32_t)req->arg);
+ 		if (sm->view.vfo) {
+ 			tune(sm, now_ms);
+diff --git a/core/radio/radio_sm.h b/core/radio/radio_sm.h
+--- a/core/radio/radio_sm.h
++++ b/core/radio/radio_sm.h
+@@ -283,6 +283,13 @@
+ {
+ 	uint32_t a = r->vfo ? RADIO_DUAL_VFO | (r->pos & 1u) : ((uint32_t)(r->zone & 0x3FFFu) << 16) | r->pos;
+ 	return a | (sel ? RADIO_DUAL_SEL : 0u);
++}
++
++// RREQ_VFO_SET normally carries only RX Hz. A repeater copy carries all three settings in one queue entry.
++#define RADIO_VFO_REPEATER (1u << 31)
++static inline uint32_t radio_vfo_repeater_arg(int16_t offset_10khz, uint16_t tone_x10)
++{
++	return RADIO_VFO_REPEATER | ((uint32_t)tone_x10 << 16) | (uint16_t)offset_10khz;
+ }
+ 
+ typedef struct {
+@@ -738,6 +745,10 @@
+ 	uint32_t em_cfg_serial;		// dmr_emergency_config_serial() the call stack was configured with
+ #endif
+ #if CONFIG_APRS
++#if CONFIG_APRS_RX
++	channel_t aprs_rx_saved;
++	bool aprs_rx_overlay, aprs_rx_reverse;
++#endif
+ 	bool aprs_was_tx;		// our own transmission (not APRS) at the last poll: the "after PTT" trigger
+ #endif
+ #if CONFIG_APRS_AFSK
+diff --git a/core/radio/radio_task.c b/core/radio/radio_task.c
+--- a/core/radio/radio_task.c
++++ b/core/radio/radio_task.c
+@@ -956,6 +956,11 @@
+ 	send(&req, wait);
+ }
+ 
++void radio_req_vfo_repeater(uint32_t hz, int16_t offset_10khz, uint16_t tone_x10)
++{
++	post_pair(RREQ_VFO_SET, (int32_t)hz, radio_vfo_repeater_arg(offset_10khz, tone_x10), pdMS_TO_TICKS(50));
++}
++
+ #if CONFIG_DMR || CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF
+ void radio_req_mode(uint8_t mode) { post(RREQ_MODE, mode, 0); }
+ void radio_req_vfo_mode(uint8_t mode, uint8_t variant) { post_pair(RREQ_MODE, mode, variant, 0); }
+diff --git a/core/settings/settings.h b/core/settings/settings.h
+--- a/core/settings/settings.h
++++ b/core/settings/settings.h
+@@ -66,7 +66,7 @@
+ 	uint8_t accent;			// color displays (docs/spec/ui.md 8): SETTINGS_ACCENT_* (was reserved1's first byte;
+ 					// 0 = the defaults: the theme's highlight, the strip filled)
+ 	uint8_t vfo_talk_lo;		// the DMR VFO's talk target ID, bits 0-7 (was reserved1's second byte; see below)
+-	uint32_t unused_dmr_id;		// was an own DMR ID override: ignored (the ID is the codeplug's), kept for the layout
++	uint32_t lora_channel;		// former DMR ID slot; Hz in bits 0..28, UK/custom/valid in bits 29/30/31
+ 	char radio_name[SETTINGS_NAME_LEN];	// NUL padded, "" = the codeplug's callsign
+ 	// DMR basic privacy keys (the key store dmr-voice's privacy uses; docs/spec/settings-store.md 3). A channel's
+ 	// choice of key will be a slot number in the native codeplug
+@@ -280,7 +280,7 @@
+ 	uint8_t rs_airband_step;	// radio_settings_t.airband_step + 1, 0 = the default (25 kHz); appended
+ 	uint8_t rs_scan_start;	// 0 low, 1 current, 2 last, formerly zero padding
+ 	int8_t utc_quarters;	// local offset east of UTC in quarter hours
+-	uint8_t reserved_airband;	// keeps the record free of padding (settings-store.md 3)
++	uint8_t lora_uncompressed;	// bits 0..3: LoRa plain, advertise voice, omit FM altitude, APRS RX auto-tune
+ } settings_t;
+ 
+ // Pages: settings_t is stored as records of SETTINGS_PAGE_BYTES each (settings-store.md 2.1). Only the pages its size
+diff --git a/core/ui/lang/es.po b/core/ui/lang/es.po
+--- a/core/ui/lang/es.po
++++ b/core/ui/lang/es.po
+@@ -1174,6 +1174,86 @@
+ msgstr "Comentario"
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_ADVERTISE_VOICE"
++msgid "Advertise voice"
++msgstr "Anunciar voz"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PRECISION"
++msgid "Position precision"
++msgstr "Precisión de posición"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FM_ALTITUDE"
++msgid "FM altitude"
++msgstr "Altitud en FM"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_ENABLE"
++msgid "APRS RX"
++msgstr "Recepción APRS"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_AUTO_TUNE"
++msgid "{Auto-tune APRS RX|Auto RX}"
++msgstr "{Sintonía auto. APRS|RX auto.}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_CURRENT_FM"
++msgid "Current FM"
++msgstr "FM actual"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_FULL"
++msgid "Full"
++msgstr "Máxima"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_DEG"
++msgid "1 degree"
++msgstr "1 grado"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LON"
++msgid "Longitude"
++msgstr "Longitud"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LAT"
++msgid "Latitude"
++msgstr "Latitud"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_VOICE_MHZ"
++msgid "Voice MHz"
++msgstr "Voz MHz"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_REPEATER_OFFSET"
++msgid "Repeater offset"
++msgstr "Desplazamiento"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_REPEATER"
++msgid "Copy repeater to VFO"
++msgstr "Copiar repetidor a VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_VOICE"
++msgid "Copy voice to VFO"
++msgstr "Copiar voz a VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_UNKNOWN_TONE"
++msgid "Unknown CTCSS tone"
++msgstr "CTCSS desconocido"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_OUTSIDE_VFO"
++msgid "Outside VFO range"
++msgstr "Fuera de banda"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_BEACON_FORMAT"
+ msgid "{Beacon format|Format}"
+ msgstr "{Formato de baliza|Formato}"
+diff --git a/core/ui/lang/fr.po b/core/ui/lang/fr.po
+--- a/core/ui/lang/fr.po
++++ b/core/ui/lang/fr.po
+@@ -1174,6 +1174,86 @@
+ msgstr "Commentaire"
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_ADVERTISE_VOICE"
++msgid "Advertise voice"
++msgstr "Annoncer la voix"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PRECISION"
++msgid "Position precision"
++msgstr "Précision position"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FM_ALTITUDE"
++msgid "FM altitude"
++msgstr "Altitude FM"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_ENABLE"
++msgid "APRS RX"
++msgstr "Réception APRS"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_AUTO_TUNE"
++msgid "{Auto-tune APRS RX|Auto RX}"
++msgstr "{Accord auto APRS|RX auto}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_CURRENT_FM"
++msgid "Current FM"
++msgstr "FM actuelle"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_FULL"
++msgid "Full"
++msgstr "Maximale"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_DEG"
++msgid "1 degree"
++msgstr "1 degré"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LON"
++msgid "Longitude"
++msgstr "Longitude"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LAT"
++msgid "Latitude"
++msgstr "Latitude"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_VOICE_MHZ"
++msgid "Voice MHz"
++msgstr "Voix MHz"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_REPEATER_OFFSET"
++msgid "Repeater offset"
++msgstr "Décalage relais"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_REPEATER"
++msgid "Copy repeater to VFO"
++msgstr "Copier relais au VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_VOICE"
++msgid "Copy voice to VFO"
++msgstr "Copier voix au VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_UNKNOWN_TONE"
++msgid "Unknown CTCSS tone"
++msgstr "CTCSS inconnu"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_OUTSIDE_VFO"
++msgid "Outside VFO range"
++msgstr "Hors bande"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_BEACON_FORMAT"
+ msgid "{Beacon format|Format}"
+ msgstr "{Format de balise|Format}"
+diff --git a/core/ui/lang/it.po b/core/ui/lang/it.po
+--- a/core/ui/lang/it.po
++++ b/core/ui/lang/it.po
+@@ -1174,6 +1174,86 @@
+ msgstr "Commento"
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_ADVERTISE_VOICE"
++msgid "Advertise voice"
++msgstr "Annuncia voce"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PRECISION"
++msgid "Position precision"
++msgstr "Precisione posizione"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FM_ALTITUDE"
++msgid "FM altitude"
++msgstr "Altitudine FM"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_ENABLE"
++msgid "APRS RX"
++msgstr "Ricezione APRS"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_AUTO_TUNE"
++msgid "{Auto-tune APRS RX|Auto RX}"
++msgstr "{Sintonia auto APRS|RX auto}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_CURRENT_FM"
++msgid "Current FM"
++msgstr "FM attuale"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_FULL"
++msgid "Full"
++msgstr "Massima"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_DEG"
++msgid "1 degree"
++msgstr "1 grado"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LON"
++msgid "Longitude"
++msgstr "Longitudine"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LAT"
++msgid "Latitude"
++msgstr "Latitudine"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_VOICE_MHZ"
++msgid "Voice MHz"
++msgstr "Voce MHz"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_REPEATER_OFFSET"
++msgid "Repeater offset"
++msgstr "Shift ripetitore"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_REPEATER"
++msgid "Copy repeater to VFO"
++msgstr "Copia ponte su VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_VOICE"
++msgid "Copy voice to VFO"
++msgstr "Copia voce su VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_UNKNOWN_TONE"
++msgid "Unknown CTCSS tone"
++msgstr "CTCSS sconosciuto"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_OUTSIDE_VFO"
++msgid "Outside VFO range"
++msgstr "Fuori banda"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_BEACON_FORMAT"
+ msgid "{Beacon format|Format}"
+ msgstr "{Formato beacon|Formato}"
+diff --git a/core/ui/lang/zh.po b/core/ui/lang/zh.po
+--- a/core/ui/lang/zh.po
++++ b/core/ui/lang/zh.po
+@@ -1176,6 +1176,86 @@
+ msgstr ""
+ 
+ #: core/ui/ui_aprs.c
++msgctxt "APRS_ADVERTISE_VOICE"
++msgid "Advertise voice"
++msgstr "播报语音频率"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PRECISION"
++msgid "Position precision"
++msgstr "定位级别"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_FM_ALTITUDE"
++msgid "FM altitude"
++msgstr "FM 高度"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_ENABLE"
++msgid "APRS RX"
++msgstr "APRS 接收"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_RX_AUTO_TUNE"
++msgid "{Auto-tune APRS RX|Auto RX}"
++msgstr "{APRS 自动调谐|自动调谐}"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_CURRENT_FM"
++msgid "Current FM"
++msgstr "当前 FM"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_FULL"
++msgid "Full"
++msgstr "最高"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_PREC_DEG"
++msgid "1 degree"
++msgstr "1 度"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LON"
++msgid "Longitude"
++msgstr "经度"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_LAT"
++msgid "Latitude"
++msgstr "纬度"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_VOICE_MHZ"
++msgid "Voice MHz"
++msgstr "语音 MHz"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_REPEATER_OFFSET"
++msgid "Repeater offset"
++msgstr "中继频差"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_REPEATER"
++msgid "Copy repeater to VFO"
++msgstr "中继复制到 VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_COPY_VOICE"
++msgid "Copy voice to VFO"
++msgstr "语音复制到 VFO"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_UNKNOWN_TONE"
++msgid "Unknown CTCSS tone"
++msgstr "无此 CTCSS"
++
++#: core/ui/ui_aprs.c
++msgctxt "APRS_OUTSIDE_VFO"
++msgid "Outside VFO range"
++msgstr "超出 VFO 范围"
++
++#: core/ui/ui_aprs.c
+ msgctxt "APRS_BEACON_FORMAT"
+ msgid "{Beacon format|Format}"
+ msgstr "{信标格式|格式}"
+diff --git a/core/ui/ui_aprs.c b/core/ui/ui_aprs.c
+--- a/core/ui/ui_aprs.c
++++ b/core/ui/ui_aprs.c
+@@ -8,6 +8,7 @@
+ // (receive builds). Where the position comes from is the position service's (Settings > Location, ui_position.c). The
+ // rest (a symbol outside the list, iGate, digipeater) is set with qdmr, the debug link or
+ // tools/rfoundry_debug.py (aprs.md 11).
++#include "radio/tones.h"
+ #include <string.h>
+ #include "ui_nav.h"
+ #include "ui_svc_aprs.h"
+@@ -21,6 +22,7 @@
+ #define WEAK __attribute__((weak))
+ WEAK bool ui_svc_aprs_view(aprs_view_t *v) { memset(v, 0, sizeof(*v)); return false; }
+ WEAK void ui_svc_aprs_cfg(aprs_cfg_t *c) { memset(c, 0, sizeof(*c)); }
++WEAK void ui_svc_aprs_precision(uint8_t level) { (void)level; }
+ WEAK void ui_svc_aprs_set_cfg(const aprs_cfg_t *c) { (void)c; }
+ WEAK bool ui_svc_aprs_send_now(void) { return false; }
+ WEAK bool ui_svc_aprs_send_message(const char *to, const char *text, uint8_t flags)
+@@ -54,13 +56,12 @@
+ WEAK bool ui_svc_aprs_set_comment(const char *text) { (void)text; return false; }
+ 
+ enum { AP_SEND, AP_AUTO, AP_FREQ, AP_POWER, AP_PATH, AP_SSID, AP_INTERVAL, AP_SMART, AP_VIA, AP_KISS,
+-	AP_HEARD, AP_RX_MUTE, AP_DMR_DST, AP_SYMBOL, AP_COMMENT, AP_FORMAT, AP_DMR_PROTOCOL, AP_COUNT };
++	AP_HEARD, AP_RX_MUTE, AP_DMR_DST, AP_SYMBOL, AP_COMMENT, AP_FORMAT, AP_DMR_PROTOCOL, AP_VOICE, AP_PRECISION, AP_ALTITUDE, AP_RX_ENABLE, AP_RX_AUTO_TUNE, AP_COUNT };
+ static uint8_t aprs_edit = AP_COUNT, aprs_digits_len;
+ static char aprs_digits[UI_ENTRY_MAX + 1];
+ 
+ // The rows this build shows, in order: the packet rows (SSID too) only with the AX.25 backend (CONFIG_APRS_AFSK),
+ // "Send via" only when there is a choice (both backends built)
+-// Append the two format rows without changing any existing shortcuts.
+ static const uint8_t rows[] = {
+ 	AP_SEND, AP_AUTO,
+ #if CONFIG_APRS_AFSK
+@@ -74,10 +75,10 @@
+ 	AP_DMR_DST,
+ #endif
+ #if CONFIG_APRS_AFSK
+-	AP_SYMBOL, AP_COMMENT,	// past the digits' rows, before the ones reached from the end
++	AP_SYMBOL, AP_COMMENT, AP_ALTITUDE, AP_VOICE, AP_PRECISION,
+ #endif
+ #if CONFIG_APRS_RX
+-	AP_RX_MUTE,
++	AP_RX_ENABLE, AP_RX_AUTO_TUNE, AP_RX_MUTE,
+ #endif
+ 	AP_KISS,
+ #if CONFIG_APRS_AFSK
+@@ -304,7 +305,9 @@
+ 		TRN(APRS_LABEL_RX_MUTE, "Mute APRS audio"), TRN(APRS_LABEL_DMR_DST, "DMR destination"),
+ 		TRN(APRS_LABEL_SYMBOL, "Symbol"), TRN(APRS_LABEL_COMMENT, "Comment"),
+ 		TRN(APRS_BEACON_FORMAT, TEXT_ALT_OPEN "Beacon format" TEXT_ALT_NEXT "Format" TEXT_ALT_CLOSE),
+-		TRN(APRS_DMR_PROTOCOL, TEXT_ALT_OPEN "DMR protocol" TEXT_ALT_NEXT "DMR mode" TEXT_ALT_CLOSE) };
++		TRN(APRS_DMR_PROTOCOL, TEXT_ALT_OPEN "DMR protocol" TEXT_ALT_NEXT "DMR mode" TEXT_ALT_CLOSE),
++		TRN(APRS_ADVERTISE_VOICE, "Advertise voice"), TRN(APRS_PRECISION, "Position precision"), TRN(APRS_FM_ALTITUDE, "FM altitude"),
++		TRN(APRS_RX_ENABLE, "APRS RX"), TRN(APRS_RX_AUTO_TUNE, TEXT_ALT_OPEN "Auto-tune APRS RX" TEXT_ALT_NEXT "Auto RX" TEXT_ALT_CLOSE) };
+ 	aprs_view_t v;
+ 	aprs_cfg_t c;
+ 	bool built = ui_svc_aprs_view(&v);
+@@ -315,10 +318,10 @@
+ 		return;
+ 	}
+ 	// Keep the shortcuts past the unnumbered setup rows.
+-	if (i == AP_RX_MUTE || i == AP_DMR_DST || i == AP_FORMAT || i == AP_DMR_PROTOCOL)
++	if (i == AP_RX_ENABLE || i == AP_RX_AUTO_TUNE || i == AP_RX_MUTE || i == AP_DMR_DST || i == AP_ALTITUDE || i == AP_VOICE || i == AP_PRECISION || i == AP_FORMAT || i == AP_DMR_PROTOCOL)
+ 		shortcut = 10;
+ 	else if (i == AP_KISS || i == AP_HEARD || i == AP_SSID)
+-		shortcut -= CONFIG_APRS_DMR + CONFIG_APRS_RX;
++		shortcut -= CONFIG_APRS_DMR + 3 * CONFIG_APRS_RX + 3 * CONFIG_APRS_AFSK;
+ 	it->num = shortcut < 10u ? (char)('0' + (shortcut + 1u) % 10u) : 0;
+ 	// Without the AX.25 backend the host port is no TNC: it only takes NMEA positions
+ 	str_copy(it->label, sizeof it->label, i == AP_KISS && !CONFIG_APRS_AFSK ?
+@@ -377,6 +380,14 @@
+ 	case AP_SMART: sb_str(&b, c.smart ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_VIA: sb_str(&b, tr(via_names[c.via < APRS_VIA_COUNT ? c.via : 0])); break;
+ 	case AP_DMR_DST: sb_u32(&b, c.dmr_dst, 1); break;
++	case AP_ALTITUDE: sb_str(&b, c.omit_altitude ? TR(VALUE_OFF, "Off") : TR(VALUE_ON, "On")); break;
++	case AP_VOICE: sb_str(&b, c.advertise_voice ? TR(APRS_CURRENT_FM, "Current FM") : TR(VALUE_OFF, "Off")); break;
++	case AP_PRECISION: {
++		static const tr_id_t levels[] = { TRN(APRS_PREC_FULL, "Full"), TRX(APRS_PREC_TENTH, "0.1 min"),
++			TRN(VALUE_1_MIN, "1 min"), TRN(VALUE_10_MIN, "10 min"), TRN(APRS_PREC_DEG, "1 degree") };
++		sb_str(&b, tr(levels[v.ambiguity <= 4 ? v.ambiguity : 0]));
++		break;
++	}
+ 	case AP_FORMAT:
+ 		sb_str(&b, c.compressed ? TR(APRS_FORMAT_BASE91, "Base-91") :
+ 			TR(APRS_FORMAT_UNCOMPRESSED, "Uncompressed"));
+@@ -385,6 +396,8 @@
+ 		sb_str(&b, c.dmr_udt ? "ETSI UDT" : "Motorola LRRP");
+ 		break;
+ 	case AP_KISS: sb_str(&b, c.kiss ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
++	case AP_RX_ENABLE: sb_str(&b, c.rx_on ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
++	case AP_RX_AUTO_TUNE: sb_str(&b, c.rx_auto_tune ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_RX_MUTE: sb_str(&b, c.rx_mute ? TR(VALUE_ON, "On") : TR(VALUE_OFF, "Off")); break;
+ 	case AP_SYMBOL: {
+ 		uint8_t k = symbol_index(&c);
+@@ -480,12 +493,21 @@
+ 	case AP_INTERVAL: c.interval_s = intervals[(interval_index(c.interval_s) + 1u) % N_INTERVALS]; break;
+ 	case AP_SMART: c.smart = !c.smart; break;
+ 	case AP_VIA: c.via = (uint8_t)((c.via + 1u) % APRS_VIA_COUNT); break;
++	case AP_ALTITUDE: c.omit_altitude = !c.omit_altitude; break;
++	case AP_VOICE: c.advertise_voice = !c.advertise_voice; break;
++	case AP_PRECISION: {
++		ui_svc_aprs_precision((v.ambiguity + 1u) % 5u);
++		ui_dirty();
++		return;
++	}
+ 	case AP_FORMAT: c.compressed = !c.compressed; break;
+ 	case AP_DMR_PROTOCOL: c.dmr_udt = !c.dmr_udt; break;
+ 	case AP_DMR_DST:
+ 		aprs_begin_edit(AP_DMR_DST);
+ 		return;
+ 	case AP_KISS: c.kiss = !c.kiss; break;
++	case AP_RX_ENABLE: c.rx_on = !c.rx_on; break;
++	case AP_RX_AUTO_TUNE: c.rx_auto_tune = !c.rx_auto_tune; break;
+ 	case AP_RX_MUTE: c.rx_mute = !c.rx_mute; break;
+ 	case AP_SYMBOL: {
+ 		if (!rf_send()) {
+@@ -868,16 +890,30 @@
+ };
+ 
+ #if CONFIG_APRS_RX
+-enum { ST_MESSAGE, ST_RANGE, ST_HEARD, ST_PATH, ST_POS_AGE, ST_SPEED, ST_COURSE, ST_SYMBOL, ST_TEXT, ST_PACKETS, ST_COUNT };
++enum { ST_MESSAGE, ST_RANGE, ST_HEARD, ST_PATH, ST_POS_AGE, ST_SPEED, ST_COURSE, ST_SYMBOL, ST_TEXT, ST_PACKETS, ST_LAT, ST_LON, ST_VOICE, ST_TONE, ST_OFFSET, ST_COPY_REPEATER, ST_COPY, ST_COUNT };
+ 
+ // Resolve the rows to show from one station copy in one pass. Each row draw looks the station up again, so no copy
+ // of the engine's station table lives in the UI between draws.
++static uint16_t advertised_ctcss(uint16_t code)
++{
++#if CONFIG_FM_TX_TONES
++	for (unsigned i = 0; i < TONES_CTCSS_COUNT; i++)
++		if (tones_ctcss[i] / 10 == code)
++			return tones_ctcss[i];
++#endif
++	return 0;
++}
++
+ static uint8_t station_rows(const aprs_station_t *s, uint8_t shown[ST_COUNT], uint32_t *m, uint16_t *deg)
+ {
+ 	bool range = ui_svc_aprs_range(s, m, deg);
+ 	uint8_t n = 0;
+ 	for (uint8_t row = 0; row < ST_COUNT; row++) {
+-		if ((row == ST_RANGE && !range) ||
++		if (((row == ST_LAT || row == ST_LON) && !s->has_pos) ||
++		    ((row == ST_VOICE || row == ST_COPY) && !s->voice.hz) ||
++		    (row == ST_COPY_REPEATER && (!CONFIG_VFO_FM || !CONFIG_VFO || !s->voice.hz ||
++		     (!s->voice.tone && !s->voice.dcs && !s->voice.has_offset))) || (row == ST_COPY && !CONFIG_VFO) || (row == ST_TONE && !s->voice.tone && !s->voice.dcs) ||
++		    (row == ST_OFFSET && !s->voice.has_offset) || (row == ST_RANGE && !range) ||
+ 		    (row == ST_POS_AGE && (!s->has_pos || s->pos_ms == s->heard_ms)) ||
+ 		    (row == ST_SPEED && (!s->has_pos || s->speed_kn == 0xFFFFu)) ||
+ 		    (row == ST_COURSE && (!s->has_pos || s->course == 0xFFFFu)) ||
+@@ -958,6 +994,41 @@
+ 		label = s.text;
+ 		it->flags |= UI_ITEM_PREVIEW;
+ 		break;
++	case ST_LAT:
++	case ST_LON: {
++		bool lon = shown[i] == ST_LON;
++		label = lon ? TR(APRS_LON, "Longitude") : TR(APRS_LAT, "Latitude");
++		char coord[12];
++		aprs_coord_text(coord, lon ? s.lon : s.lat, lon, s.ambiguity);
++		sb_str(&b, coord);
++		break;
++	}
++	case ST_VOICE: label = TR(APRS_VOICE_MHZ, "Voice MHz"); sb_freq(&b, s.voice.hz); break;
++	case ST_TONE: {
++		if (s.voice.dcs) {
++			label = "TX DCS";
++			subtone_t t = { TONE_DCS, s.voice.tone };
++			sb_tone(&b, &t);
++			break;
++		}
++		label = "TX CTCSS";
++		// APRS transmits only the integer part of a standard CTCSS tone.
++		uint16_t tenths = advertised_ctcss(s.voice.tone);
++		if (!tenths) {
++			sb_chr(&b, 'T');
++			sb_u32(&b, s.voice.tone, 3);
++			break;
++		}
++		sb_u32(&b, tenths / 10, 1); sb_chr(&b, '.'); sb_u32(&b, tenths % 10, 1);
++		sb_str(&b, " Hz"); break;
++	}
++	case ST_OFFSET:
++		label = TR(APRS_REPEATER_OFFSET, "Repeater offset");
++		sb_chr(&b, s.voice.offset < 0 ? '-' : '+');
++		sb_u32(&b, (s.voice.offset < 0 ? -s.voice.offset : s.voice.offset) * 10u, 1);
++		sb_str(&b, " kHz"); break;
++	case ST_COPY_REPEATER: label = TR(APRS_COPY_REPEATER, "Copy repeater to VFO"); break;
++	case ST_COPY: label = TR(APRS_COPY_VOICE, "Copy voice to VFO"); break;
+ 	case ST_PACKETS:
+ 		label = TR(APRS_LABEL_PACKETS, "Packets");
+ 		sb_u32(&b, s.count, 1);
+@@ -971,6 +1042,34 @@
+ static void station_select(uint16_t i, bool hold)
+ {
+ 	(void)hold;
++#if CONFIG_VFO
++	aprs_station_t s;
++	uint8_t shown[ST_COUNT];
++	uint32_t m;
++	uint16_t deg;
++	if (ui_svc_aprs_station_find(station_call, &s) && i < station_rows(&s, shown, &m, &deg) &&
++	    (shown[i] == ST_COPY || shown[i] == ST_COPY_REPEATER)) {
++		if (shown[i] == ST_COPY) {
++			radio_req_vfo_set(s.voice.hz);
++		} else {
++			uint16_t tone = s.voice.dcs ? 0x4000u | s.voice.tone : advertised_ctcss(s.voice.tone);
++			int16_t offset = s.voice.has_offset ? s.voice.offset : 0;
++			int64_t tx = (int64_t)s.voice.hz + (int32_t)offset * 10000;
++			if (s.voice.tone && !tone) {
++				ui_toast(TR(APRS_UNKNOWN_TONE, "Unknown CTCSS tone"));
++				return;
++			}
++			if (!board_in_band(s.voice.hz, false) || board_nfm_rx_only(s.voice.hz) ||
++			    tx <= 0 || tx > UINT32_MAX || !board_in_band((uint32_t)tx, true)) {
++				ui_toast(TR(APRS_OUTSIDE_VFO, "Outside VFO range"));
++				return;
++			}
++			radio_req_vfo_repeater(s.voice.hz, offset, tone);
++		}
++		ui_go_home();
++		return;
++	}
++#endif
+ 	if (i == 0) {
+ 		ui_aprs_compose(station_call);
+ 	}
+diff --git a/core/ui/ui_svc_aprs.c b/core/ui/ui_svc_aprs.c
+--- a/core/ui/ui_svc_aprs.c
++++ b/core/ui/ui_svc_aprs.c
+@@ -16,6 +16,14 @@
+ {
+ 	aprs_get_view(v);
+ 	return true;
++}
++
++void ui_svc_aprs_precision(uint8_t level)
++{
++	position_cfg_t pos;
++	position_get_cfg(&pos);
++	pos.ambiguity = level;
++	position_set_cfg(&pos, hal_millis());
+ }
+ 
+ void ui_svc_aprs_cfg(aprs_cfg_t *c)
+diff --git a/core/ui/ui_svc_aprs.h b/core/ui/ui_svc_aprs.h
+--- a/core/ui/ui_svc_aprs.h
++++ b/core/ui/ui_svc_aprs.h
+@@ -11,6 +11,7 @@
+ 
+ // False when APRS isn't in this build
+ bool ui_svc_aprs_view(aprs_view_t *v);
++void ui_svc_aprs_precision(uint8_t level);
+ void ui_svc_aprs_cfg(aprs_cfg_t *c);
+ void ui_svc_aprs_set_cfg(const aprs_cfg_t *c);
+ bool ui_svc_aprs_send_now(void);
+diff --git a/tests/host/Makefile b/tests/host/Makefile
+--- a/tests/host/Makefile
++++ b/tests/host/Makefile
+@@ -888,7 +888,7 @@
+ # the long-press rules; uiSim renders screens to PNG (make ui-gallery: docs/ux/screens/, contact sheets in
+ # docs/ux/screens/sheets/). Built without the __attribute__ override above so the weak service stubs
+ # (ui_svc_stub.c) give way to the simulator's.
+-UIAPP   := $(UI) $(CORE)/ui/ui_app.c $(CORE)/ui/ui_menus.c $(CORE)/ui/ui_find.c $(CORE)/ui/ui_aprs.c $(CORE)/ui/ui_position.c $(CORE)/ui/ui_gps.c $(CORE)/ui/ui_satellite.c $(CORE)/ui/ui_rssi.c $(CORE)/ui/ui_dual.c $(CORE)/ui/ui_dstar.c $(CORE)/radio/tones.c \
++UIAPP   := $(CORE)/aprs/aprs_fmt.c $(UI) $(CORE)/ui/ui_app.c $(CORE)/ui/ui_menus.c $(CORE)/ui/ui_find.c $(CORE)/ui/ui_aprs.c $(CORE)/ui/ui_position.c $(CORE)/ui/ui_gps.c $(CORE)/ui/ui_satellite.c $(CORE)/ui/ui_rssi.c $(CORE)/ui/ui_dual.c $(CORE)/ui/ui_dstar.c $(CORE)/radio/tones.c \
+            $(CORE)/codeplug/codeplug_talk.c $(CORE)/codeplug/zone_edit.c $(CORE)/codeplug/zone_shift.c $(CORE)/radio/radio_am.c \
+            $(CORE)/radio/radio_bcast.c $(CORE)/radio/radio_rds.c sim/ui_sim.c sim/ui_png.c
+ # The About page's data header, as the firmware build makes it (tools/gen_about.py; the STM32F4 list stands in)
+@@ -928,10 +928,10 @@
+ uiFlowTestBubbleCompact: UIFLAGS += -DCONFIG_UI_BUBBLE_FONT=0
+ uiFlowTestBubble uiFlowTestBubbleCompact: $(CORE)/ui/custom_ui.inc
+ uiFlowTestClassic uiFlowTestBubble uiFlowTestBubbleCompact: uiFlowTest.c $(UIDEPS) $(CORE)/ui/factory_hub_art.inc
+-	$(CC) $(UIFLAGS) -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) $(if $(CLASSIC_DSTAR),$(CORE)/aprs/aprs_fmt.c,) -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) -lz -lm
+ # Use the real splash-enabled scratch configuration in the simulator, too.
+ uiFlowTestClassicRam: uiFlowTest.c $(UIDEPS) $(CORE)/ui/factory_hub_art.inc
+-	$(CC) $(UIFLAGS) -DCONFIG_SPLASH_IMAGE=1 -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) $(if $(CLASSIC_DSTAR),$(CORE)/aprs/aprs_fmt.c,) -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_SPLASH_IMAGE=1 -DCONFIG_UI_KAWAII=1 -DCONFIG_FONT_AA=1 -DCONFIG_FONT_BIG=1 -DCONFIG_RSSI_GRAPH=1 -DCONFIG_M17=1 -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 $(CLASSIC_DSTAR_FLAGS) -o $@ uiFlowTest.c $(UIAPP) $(CLASSIC_DSTAR) -lz -lm
+ check-classic-ui: uiFlowTestClassic check-bubble-ui
+ 	./uiFlowTestClassic --classic
+ 	./uiFlowTestClassic --factory-centered
+@@ -949,10 +949,10 @@
+ 
+ TESTS += uiFlowTestDstar
+ uiFlowTestDstar: uiFlowTest.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/dstar/dstar_codeplug.h $(CORE)/aprs/aprs_fmt.c
+-	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c -lz -lm
++	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_DSTAR=1 -o $@ uiFlowTest.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c -lz -lm
+ 
+ uiSimDstar: uiSim.c $(UIDEPS) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK)
+-	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CORE)/aprs/aprs_fmt.c $(CJK) -lz -lm
++	$(CC) $(UIFLAGS) $(UI_LANG_FLAG) -DCONFIG_P25=1 -DCONFIG_NXDN=1 -DCONFIG_DSTAR=1 -o $@ uiSim.c $(UIAPP) $(CORE)/dstar/dstar_codeplug.c $(CJK) -lz -lm
+ 
+ uiFlowTestNxdnScrambler: uiFlowTest.c $(UIDEPS)
+ 	$(CC) $(UIFLAGS) -DCONFIG_P25=1 -DCONFIG_P25_TRUNK=1 -DCONFIG_NXDN=1 -DCONFIG_YSF=1 -DCONFIG_NXDN_SCRAMBLER=1 -o $@ uiFlowTest.c $(UIAPP) -lz -lm
+diff --git a/tests/host/aprsRadioTest.c b/tests/host/aprsRadioTest.c
+--- a/tests/host/aprsRadioTest.c
++++ b/tests/host/aprsRadioTest.c
+@@ -1578,6 +1578,11 @@
+ 	aprs_get_cfg(&c);
+ 	c.tx_on = c.smart = c.compressed = c.after_ptt = c.boot = c.kiss = c.narrow = c.rx_on = true;
+ 	c.igate = c.igate_tx = c.messaging = c.dmr_udt = c.to_is = c.rx_mute = true;
++	CHECK(!c.rx_auto_tune && !c.advertise_voice && !c.omit_altitude);
++	settings_t *opts = settings_begin();
++	opts->lora_uncompressed = 0xa1;	// preserve LoRa format and unrelated bits
++	settings_end(now);
++	c.rx_auto_tune = c.advertise_voice = c.omit_altitude = true;
+ 	c.region = APRS_REGION_CUSTOM;
+ 	c.freq_hz = 145825000;
+ 	c.ssid = 9;
+@@ -1600,6 +1605,11 @@
+ 	aprs_get_cfg(&b);
+ 	position_get_cfg(&pb);
+ 	CHECK(b.tx_on && b.smart && b.compressed && b.after_ptt && b.boot && b.kiss && b.narrow && b.rx_on);
++	settings_t saved_opts;
++	settings_read(&saved_opts);
++	CHECK(saved_opts.lora_uncompressed == 0xaf);
++	CHECK(b.rx_auto_tune && b.advertise_voice && b.omit_altitude);
++	c.rx_auto_tune = false;
+ 	CHECK(b.igate && b.igate_tx && b.messaging && b.dmr_udt && b.to_is && b.rx_mute && pb.dmr_gps);
+ 	CHECK(b.region == APRS_REGION_CUSTOM && b.freq_hz == 145825000 && b.ssid == 9 && b.sym_table == '\\' &&
+ 	      b.sym_code == 'k' && b.path == APRS_PATH_WIDE2_2 && pb.ambiguity == 3 && pb.pref == POSITION_FIXED);
+@@ -1620,6 +1630,9 @@
+ 	reload_settings();
+ 	run(200);
+ 	aprs_get_cfg(&b);
++	CHECK(!b.rx_auto_tune && b.rx_on && b.omit_altitude && b.advertise_voice);
++	settings_read(&saved_opts);
++	CHECK(saved_opts.lora_uncompressed == 0xa7);
+ 	CHECK(!b.compressed && b.dmr_udt && b.ssid == c.ssid && b.via == c.via);
+ 	c.compressed = true;
+ 	c.dmr_udt = false;
+diff --git a/tests/host/aprsTest.c b/tests/host/aprsTest.c
+--- a/tests/host/aprsTest.c
++++ b/tests/host/aprsTest.c
+@@ -464,6 +464,28 @@
+ 	CHECK(p.pos.speed_kn == 20 && p.pos.course == 251, "mic-e speed %u course %u", p.pos.speed_kn, p.pos.course);
+ 	CHECK(p.pos.sym_code == 'j' && p.pos.sym_table == '/' && p.mice_msg == 0, "mic-e sym / msg %u", p.mice_msg);
+ 	// south, east, no offset (lon 12), emergency (000 = all 0-9), altitude "4T}" with a ']' radio type
++	dst = addr("S8TTZZ");
++	const char mobile[] = "\x60\x7f+\x1cpzr>/\x60\"5\"}439.125MHz T074 -760_%";
++	CHECK(aprs_parse(&dst, (const uint8_t *)mobile, sizeof mobile - 1, &p) && p.has_pos &&
++	      p.ambiguity == 2 && p.pos.alt_m == 102 && p.pos.speed_kn == 49 && p.pos.course == 86 &&
++	      p.voice.hz == 439125000 && p.voice.tone == 74 && p.voice.has_offset && p.voice.offset == -760 &&
++	      llabs(p.pos.lat - 387416667) < 2 && llabs(p.pos.lon + 92583333) < 2, "CT2HAO-9 voice and cell");
++	aprs_report_t tx = { .pos = p.pos, .voice = p.voice, .compressed = true };
++	char encoded[128];
++	for (unsigned level = 0; level <= 4; ++level) {
++		tx.ambiguity = level;
++		size_t count = aprs_build_position(&tx, encoded, sizeof encoded);
++		CHECK(count && strstr(encoded, "439.125MHz T074 -760") &&
++		      aprs_parse(&dst, (const uint8_t *)encoded, count, &p) && p.has_pos &&
++		      p.ambiguity == level && p.voice.hz == 439125000 && p.voice.offset == -760,
++		      "voice beacon precision %u: %s", level, encoded);
++	}
++	tx.voice.dcs = true;
++	tx.voice.tone = 023;
++	CHECK(aprs_build_position(&tx, encoded, sizeof encoded) &&
++	      strstr(encoded, "439.125MHz D023 -760"), "DCS voice advertisement");
++	CHECK(aprs_parse(&dst, (const uint8_t *)encoded, strlen(encoded), &p) &&
++	      p.voice.dcs && p.voice.tone == 023 && p.voice.offset == -760, "DCS voice decode");
+ 	dst = addr("332564");
+ 	s = "`(_fn\"Oj/]\"4T}hello";
+ 	CHECK(aprs_parse(&dst, (const uint8_t *)s, strlen(s), &p) && p.has_pos, "mic-e 2");
+diff --git a/tests/host/radioCoreTest.c b/tests/host/radioCoreTest.c
+--- a/tests/host/radioCoreTest.c
++++ b/tests/host/radioCoreTest.c
+@@ -1789,6 +1789,77 @@
+ 	req(RREQ_ZONE_POS, 1);			// picking a channel leaves it
+ 	CHECK(!sm.view.vfo && sm.view.channel_number == 2);
+ 
++#if CONFIG_APRS_RX && CONFIG_VFO_FM
++	// The CT2HAO-9 packet advertises 439.125MHz T074 -760. Start from a memory.
++	radio_req_t repeater = { RREQ_VFO_SET, 439125000, radio_vfo_repeater_arg(-760, 744) };
++	subtone_t previous_rx_tone = sm.vfo_ch.rx_tone;
++	radio_sm_request(&sm, &repeater, now);
++	CHECK(sm.view.vfo && sm.view.ch.mode == RADIO_MODE_FM);
++	CHECK(sm.view.ch.rx_hz == 439125000 && sm.view.ch.tx_hz == 431525000);
++	CHECK(sm.view.ch.tx_tone.type == TONE_CTCSS && sm.view.ch.tx_tone.value == 744);
++	CHECK(sm.view.ch.rx_tone.type == previous_rx_tone.type && sm.view.ch.rx_tone.value == previous_rx_tone.value);
++	repeater.arg = 479000000;
++	repeater.arg2 = radio_vfo_repeater_arg(760, 744);
++	radio_sm_request(&sm, &repeater, now);
++	CHECK(sm.view.ch.rx_hz == 439125000 && sm.view.ch.tx_hz == 431525000);
++	req(RREQ_VFO, 0);
++#endif
++#if CONFIG_APRS_RX && CONFIG_VFO_FM
++	aprs_cfg_t cfg, old_aprs;
++	aprs_get_cfg(&old_aprs);
++	cfg = old_aprs;
++	cfg.region = APRS_REGION_CUSTOM;
++	cfg.freq_hz = 144390000;
++	cfg.rx_on = true;
++	cfg.narrow = false;
++	req(RREQ_VFO_SET, 439125000);
++	req(RREQ_VFO_TX, 431525000);
++	req(RREQ_TONE, radio_tone_arg(RADIO_TONE_TX, (subtone_t){ TONE_CTCSS, 744 }));
++	cfg.rx_auto_tune = false;
++	aprs_set_cfg(&cfg, now);
++	poll_for(100);
++	CHECK(!sm.aprs_rx_overlay && hw.rx_hz == 439125000);
++	cfg.rx_auto_tune = true;
++	aprs_set_cfg(&cfg, now);
++	poll_for(100);
++	CHECK(sm.view.vfo && sm.view.ch.rx_hz == 144390000 && hw.rx_hz == 144390000);
++	aprs_view_t aprs;
++	aprs_get_view(&aprs);
++	CHECK(aprs.voice.hz == 439125000 && aprs.voice.offset == -760 && aprs.voice.tone == 74);
++	CHECK(sm.view.ch.rx_only && sm.view.ch.bw == RADIO_BW_25K);
++	cfg.narrow = true;
++	aprs_set_cfg(&cfg, now);
++	poll_for(100);
++	CHECK(sm.view.ch.rx_only && sm.view.ch.bw == RADIO_BW_12K5);
++	cfg.freq_hz = 144800000;
++	aprs_set_cfg(&cfg, now);
++	poll_for(100);
++	CHECK(sm.aprs_rx_overlay && hw.rx_hz == 144800000);
++	cfg.rx_auto_tune = false;
++	aprs_set_cfg(&cfg, now);
++	poll_for(100);
++	CHECK(!sm.aprs_rx_overlay && hw.rx_hz == 439125000);
++	cfg.rx_auto_tune = true;
++	aprs_set_cfg(&cfg, now);
++	poll_for(100);
++	CHECK(sm.aprs_rx_overlay && hw.rx_hz == 144800000);
++	req(RREQ_VOLUME, sm.view.volume);
++	CHECK(sm.aprs_rx_overlay && hw.rx_hz == 144800000);
++	req(RREQ_PTT, 1);
++	CHECK(!sm.aprs_rx_overlay && sm.view.ch.tx_hz == 431525000);
++	CHECK(sm.view.state != RS_TX || hw.tx_hz == 431525000);
++	req(RREQ_PTT, 0);
++	poll_for(500);
++	CHECK(sm.aprs_rx_overlay && hw.rx_hz == 144800000);
++	cfg.rx_on = false;
++	aprs_set_cfg(&cfg, now);
++	poll_for(100);
++	CHECK(sm.view.vfo && sm.view.ch.rx_hz == 439125000 && sm.view.ch.tx_hz == 431525000);
++	CHECK(sm.view.ch.tx_tone.value == 744 && hw.rx_hz == 439125000);
++	aprs_set_cfg(&old_aprs, now);
++	poll_for(100);
++	req(RREQ_VFO, 0);
++#endif
+ 	// Split (RREQ_VFO_TX): the VFO only; TX where it may transmit; a new RX keeps the offset where TX still can
+ 	req(RREQ_VFO_TX, 445000000);		// on a channel: refused
+ 	CHECK(sm.view.ch.tx_hz != 445000000);
+@@ -3738,7 +3809,7 @@
+ 	settings_t *st = settings_begin();
+ 	st->squelch = 2;
+ 	st->master_power = 0;
+-	st->unused_dmr_id = 9997001;
++	st->lora_channel = 9997001;
+ 	settings_end(now);
+ 	req(RREQ_RELOAD, 0);
+ 	CHECK(sm.view.squelch == 2 && !sm.view.temporary);
+diff --git a/tests/host/settingsTest.c b/tests/host/settingsTest.c
+--- a/tests/host/settingsTest.c
++++ b/tests/host/settingsTest.c
+@@ -164,6 +164,8 @@
+ 	CHECK(st.dirty && st.saves == 0);
+ 	w = settings_begin();
+ 	w->squelch = 4;				// another change restarts the wait
++	w->lora_uncompressed = 1;
++	w->lora_channel = 0xc0000000u | 433775000u;
+ 	settings_end(2500);
+ 	settings_poll(4000);
+ 	settings_get_stats(&st);
+@@ -187,6 +189,8 @@
+ 	CHECK(s.classic_style == 1);
+ 	CHECK(settings_theme(&s) == SETTINGS_THEME_BLACK_ORANGE && settings_crash_contact(&s) == 1000);
+ 	CHECK(s.dstar_tx_eq == 2);
++	CHECK(s.lora_uncompressed == 1);
++	CHECK(s.lora_channel == (0xc0000000u | 433775000u));
+ 
+ 	// A change undone before the save: nothing written
+ 	w = settings_begin();
+@@ -892,7 +896,7 @@
+ 		{ offsetof(settings_t, usb_mode), 37 },
+ 		{ offsetof(settings_t, accent), 38 },
+ 		{ offsetof(settings_t, vfo_talk_lo), 39 },
+-		{ offsetof(settings_t, unused_dmr_id), 40 },
++		{ offsetof(settings_t, lora_channel), 40 },
+ 		{ offsetof(settings_t, radio_name), 44 },
+ 		{ offsetof(settings_t, privacy_key), 60 },
+ 		{ offsetof(settings_t, privacy_type), 76 },
+diff --git a/tests/host/sim/ui_sim.c b/tests/host/sim/ui_sim.c
+--- a/tests/host/sim/ui_sim.c
++++ b/tests/host/sim/ui_sim.c
+@@ -527,7 +527,9 @@
+ 	bool message_read;
+ 	uint32_t message_ms;
+ 	bool evicted;
++	bool voice_packet;
+ 	bool no_speed, no_course, zero_motion, no_station_pos, same_age, empty_text, long_text;
++	uint8_t ambiguity;
+ 	bool reordered;		// a packet moves the second station to the front
+ 	bool no_pos;		// "aprs:nopos": no position of our own (no GPS fix, no fixed position)
+ 	aprs_cfg_t cfg;
+@@ -546,6 +548,7 @@
+ 	aprs_sim.cfg.sym_table = '/';	// the engine's default symbol
+ 	aprs_sim.cfg.sym_code = '[';
+ }
++void ui_svc_aprs_precision(uint8_t level) { aprs_sim.ambiguity = level; }
+ bool ui_svc_aprs_view(aprs_view_t *v)
+ {
+ 	static const uint32_t hz[APRS_REGION_COUNT] = { 144390000, 144800000, 145175000, 144575000, 144660000, 144640000, 0, 145570000 };
+@@ -562,6 +565,7 @@
+ 	v->lon = -841000000;
+ 	v->next_s = aprs_sim.cfg.tx_on ? 245 : 0xFFFFu;
+ 	v->rf_sent = aprs_sim.sent;
++	v->ambiguity = aprs_sim.ambiguity;
+ 	v->stations = 2;
+ 	v->messages = aprs_sim.message ? 1 : 0;
+ 	v->unread = aprs_sim.message && !aprs_sim.message_read ? 1 : 0;
+@@ -593,6 +597,8 @@
+ 	strcpy(out->call, calls[i]);
+ 	out->heard_ms = now_ms > 60000u * (i + 1u) ? now_ms - 60000u * (i + 1u) : 0;
+ 	out->direct = i == 0;
++	if (aprs_sim.voice_packet && i == 0)
++		out->voice = (aprs_voice_t){ .hz = 439125000, .tone = 74, .has_offset = true, .offset = -760 };
+ 	out->has_pos = i == 0 && !aprs_sim.no_station_pos;
+ 	out->lat = 338000000;	// 14.5 km NE of our fixed position (ui_svc_aprs_view)
+ 	out->lon = -840000000;
+@@ -1856,6 +1862,13 @@
+ 	}
+ }
+ 
++void radio_req_vfo_repeater(uint32_t hz, int16_t offset, uint16_t tone)
++{
++	radio_req_vfo_set(hz);
++	ui_svc_vfo_mode(RADIO_MODE_FM, 0);
++	radio_req_vfo_tx((uint32_t)((int64_t)hz + (int32_t)offset * 10000));
++	radio_req_tone(RADIO_TONE_TX, (subtone_t){ tone & 0x4000u ? TONE_DCS : tone ? TONE_CTCSS : TONE_NONE, tone & 0x3fffu });
++}
+ void radio_req_vfo_tx(uint32_t hz)
+ {
+ 	if (!view.vfo || sim_tx_band(hz ? hz : vfo_rx_hz) < 0)
+@@ -3771,6 +3784,8 @@
+ 	else if (strcmp(key, "pos_source") == 0) snprintf(got, sizeof got, "%d", (int)ui_svc_setting_get(UI_SET_POS_SOURCE));
+ 	else if (strcmp(key, "aprs_power") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.power);
+ 	else if (strcmp(key, "aprs_path") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.path);
++	else if (strcmp(key, "aprs_rx") == 0) snprintf(got, sizeof got, "%u", (unsigned)aprs_sim.cfg.rx_on);
++	else if (strcmp(key, "aprs_tune") == 0) snprintf(got, sizeof got, "%u", (unsigned)aprs_sim.cfg.rx_auto_tune);
+ 	else if (strcmp(key, "aprs_compressed") == 0) snprintf(got, sizeof got, "%u", (unsigned)aprs_sim.cfg.compressed);
+ 	else if (strcmp(key, "aprs_udt") == 0) snprintf(got, sizeof got, "%u", (unsigned)aprs_sim.cfg.dmr_udt);
+ 	else if (strcmp(key, "aprs_ssid") == 0) snprintf(got, sizeof got, "%u", aprs_sim.cfg.ssid);
+@@ -4534,6 +4549,7 @@
+ 		aprs_sim.no_station_pos = strcmp(arg, "stationnopos") == 0;
+ 		aprs_sim.same_age = strcmp(arg, "sameage") == 0;
+ 		aprs_sim.empty_text = strcmp(arg, "emptytext") == 0;
++		aprs_sim.voice_packet = strcmp(arg, "voice") == 0;
+ 		aprs_sim.long_text = strcmp(arg, "longtext") == 0;
+ 		if (strcmp(arg, "heard") == 0) {
+ 			ui_push(SCR_APRS_HEARD, 0);
+diff --git a/tests/host/uiFlowTest.c b/tests/host/uiFlowTest.c
+--- a/tests/host/uiFlowTest.c
++++ b/tests/host/uiFlowTest.c
+@@ -1468,14 +1468,22 @@
+ #endif
+ 	{ "A KISS on USB", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV, "up up up ok", "aprs_kiss=1", 4, false },
+ #if CONFIG_APRS_RX
++	{ "A RX enable", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up up up up up", "ok",
++	  "focus=APRS_RX aprs_rx=1 aprs_tune=0 aprs_sent=0", 1, false },
++	{ "A RX auto-tune", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up up up up", "ok",
++	  "aprs_tune=1 aprs_sent=0", 1, false },
++	{ "A voice channel advertised", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up up up up up up up", "ok",
++	  "shows=Current_FM aprs_sent=0", 1, false },
++	{ "A position ambiguity", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up up up up up up", "ok ok",
++	  "shows=1_min aprs_sent=0", 2, false },
+ 	{ "A mute APRS audio", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up up up", "ok",
+ 	  "focus=Mute_APRS_audio aprs_mute=1", 1, false },
+ #endif
+ 	// The beacon's symbol and comment: the rows above Mute APRS audio (receive builds) and KISS
+ #if CONFIG_APRS_RX
+-#define SIM_APRS_UP_COMMENT " up up up up up"
++#define SIM_APRS_UP_COMMENT " up up up up up up up up up up"
+ #else
+-#define SIM_APRS_UP_COMMENT " up up up up"
++#define SIM_APRS_UP_COMMENT " up up up up up up up"
+ #endif
+ 	{ "A symbol shows Person", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV SIM_APRS_UP_COMMENT " up", "",
+ 	  "focus=Symbol shows=Person aprs_sym=/[", 0, false },
+@@ -2458,31 +2466,35 @@
+ static void station_checks(void)
+ {
+ 	static const struct { const char *name, *script; } cases[] = {
+-		{ "position", "wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:screen=aprs-station expect:count=10 "
++		{ "position", "wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:screen=aprs-station expect:count=12 "
+ 		  "down expect:shows=14.5_km_NE down expect:shows=1m down expect:shows=Direct "
+ 		  "down expect:shows=10m down expect:shows=19_km/h down expect:shows=40 "
+ 		  "down expect:shows=/> down expect:shows=On_the_road down expect:focus=Packets expect:shows=3 "
+ 		  "ok expect:screen=aprs-station" },
+-		{ "no local position", "aprs:nopos ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=8 down expect:shows=Heard" },
+-		{ "no speed", "aprs:nospeed ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=7 down down down down expect:shows=/>" },
++		{ "no local position", "aprs:nopos ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=10 down expect:shows=Heard" },
++		{ "no speed", "aprs:nospeed ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=9 down down down down expect:shows=/>" },
+ 		{ "no station position", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok down ok expect:count=5 down down "
+ 		  "expect:shows=Via_digipeater down expect:shows=At_home down expect:shows=Packets" },
+-		{ "speed unknown", "aprs:speedunknown ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=8 "
++		{ "speed unknown", "aprs:speedunknown ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=10 "
+ 		  "down down down down expect:focus=Course expect:shows=40 expect:hides=Speed" },
+-		{ "course unknown", "aprs:courseunknown ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=8 "
++		{ "course unknown", "aprs:courseunknown ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=10 "
+ 		  "down down down down expect:focus=Speed expect:shows=19_km/h down expect:focus=Symbol" },
+-		{ "known zero motion", "aprs:zero ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=9 "
++		{ "known zero motion", "aprs:zero ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=11 "
+ 		  "down down down down expect:focus=Speed expect:shows=0_km/h down expect:focus=Course expect:shows=0" },
+-		{ "equal ages", "wait:600000 aprs:sameage ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=9 "
++		{ "equal ages", "wait:600000 aprs:sameage ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=11 "
+ 		  "down down expect:focus=Heard expect:shows=1m down expect:focus=Direct down expect:focus=Speed" },
+ 		{ "position lost while open", "wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:stationnopos down "
+ 		  "expect:count=6 expect:shows=Q4WABC-15 expect:focus=Heard expect:hides=km "
+ 		  "down expect:focus=Direct down expect:focus=Symbol" },
+-		{ "empty text and symbol", "aprs:emptytext ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=7 "
+-		  "up expect:focus=Packets up expect:focus=Course" },
+-		{ "retained text", "aprs:longtext ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up up "
++		{ "copy CT2HAO-9 repeater", "aprs:voice ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up up "
++		  "expect:focus=Copy_repeater_to_VFO ok expect:vfo=1 expect:freq=439125000 expect:txfreq=431525000" },
++		{ "copy advertised frequency", "aprs:voice ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up "
++		  "expect:focus=Copy_voice_to_VFO ok expect:vfo=1 expect:freq=439125000" },
++		{ "empty text and symbol", "aprs:emptytext ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok expect:count=9 "
++		  "up expect:focus=Longitude up expect:focus=Latitude up expect:focus=Packets up expect:focus=Course" },
++		{ "retained text", "aprs:longtext ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up up up up "
+ 		  "expect:focus=12345678901234567890123" },
+-		{ "reordered detail", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:reorder down expect:count=9 "
++		{ "reordered detail", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:reorder down expect:count=11 "
+ 		  "expect:shows=Q4WABC-15 expect:shows=14.5_km_NE up ok expect:screen=compose expect:shows=Q4WABC-15" },
+ 		{ "evicted", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:evict down expect:count=2 expect:shows=No_longer_in_list "
+ 		  "up ok expect:screen=compose expect:shows=Q4WABC-15" },
+diff --git a/tests/host/uiSim.c b/tests/host/uiSim.c
+--- a/tests/host/uiSim.c
++++ b/tests/host/uiSim.c
+@@ -329,7 +329,7 @@
+ 	{ "w_fixed_position_edit", "ok 7 5 down down ok 1 3 3 7" },
+ 	{ "w_aprs_heard", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok" },
+ 	{ "w_aprs_station", "wait:600000 ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok" },
+-	{ "w_aprs_station_text", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up up" },
++	{ "w_aprs_station_text", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok up up up up" },
+ 	{ "w_aprs_station_evicted", "ok 6 " SIM_TOOLS_APRS APRS_FORMAT_NAV " up up ok ok aprs:evict down" },
+ 	{ "w_battery", "battery:5 ok 6 " SIM_TOOLS_BATTERY },
+ 	{ "w_my_radio", "ok 7 0 ok" },

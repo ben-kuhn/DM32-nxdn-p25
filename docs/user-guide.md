@@ -10,6 +10,11 @@ before you install it:
 
 ## Display style
 
+Select a Bubble style under **Settings → Display → Visual style** and press **OK** from Home.
+The menu shows up to four large entries. Use **Up** and **Down** to scroll.
+Choose **Dark** or **Light** under **Settings → Display → Theme** for the Bubble colors.
+High contrast, night and Black/orange keep their own colors on the large entries.
+
 Choose **Settings → Display → Visual style → Light Pink** for the pastel Bubbles palette.
 It uses blush cards, plum text and a darker pink selection. The Spanish menu calls it **Rosa claro**.
 
@@ -112,6 +117,39 @@ between the channel's own NAC/RAN and every NAC/RAN, keeping the TX one.
 | WACN | - | - | 5 hex digits, from the system's administrator (or RadioReference); 0 hears any (receive only) |
 | System ID | - | - | 3 hex digits, from the system's administrator (or RadioReference); 0 hears any (receive only) |
 | Unit ID | the channel's ID, else the radio's DMR ID | the same; NXDN needs 1-65519 | the same: **the ID the administrator assigned you** |
+
+## Deleting a channel and selecting APRS formats
+
+In **Channels**, open a saved channel with **OK** and press **#** outside a field.
+**Cancel** is selected first. Select **Yes, delete** and press **OK** to delete
+the channel from the radio and all zones. Its number becomes available again.
+The other channels keep their order. To remove it from just one zone, edit the zone.
+Wait for **Channel deleted** before reusing the number.
+
+The last rows of **Tools > APRS** select the position format. On **Beacon format**,
+press **OK** to switch between **Base-91** and **Uncompressed** for AX.25. On
+**DMR protocol**, choose **Motorola LRRP** or **ETSI UDT** according to your network.
+On narrow screens, look for **Format** and **DMR mode**. The rows depend on the
+available APRS backends. Switching formats saves the choice without sending
+a beacon or changing the previous digit shortcuts.
+
+The separate LoRa part of the APRS patch requires an app absent from this source
+revision. It remains in `integration/current/aprs-lora-beacon-format.patch` and is
+skipped on this radio.
+
+## FM tones and DTMF
+
+Press **\*** then **3** to edit tones. Use **#** to select TX, RX or both,
+**P1** or **Left** to switch between CTCSS and DCS, and **Up** or **Down**
+to apply a value. Press **OK** to close.
+
+The channel editor has separate **RX CTCSS**, **RX DCS**, **TX CTCSS** and
+**TX DCS** rows. Each direction stores one tone. For example, type **885**
+for 88.5 Hz or enter **023** in a DCS row for D023N. One step up selects
+D023I. DCS accepts only digits 0 through 7.
+
+With TX DCS active, builds with APRS AFSK generate the DTMF digit in the
+audio stream so that the radio keeps the configured DCS level.
 
 ## MDC-1200 PTT ID on FM channels
 

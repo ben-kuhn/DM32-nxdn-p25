@@ -120,8 +120,8 @@ index 4605a41..fdbdc16 100644
  #define CODEPLUG_KEY_ZONE_TAG	0x1D00u		// reserved: per-zone mode records, 0x1D00 + zone (0x1D00-0x1DFF)
  
 +// 0x1E00..0x1EFF is reserved for zone priorities in this firmware.
-+#define CODEPLUG_KEY_TETRA 0x2000u  // 16 memories
-+#define CODEPLUG_KEY_TETRA_STATE 0x2010u
++#define CODEPLUG_KEY_TETRA 0x2100u  // 16 memories
++#define CODEPLUG_KEY_TETRA_STATE 0x2110u
  #define CODEPLUG_KEY_P25_LIST 0x1F00u	// optional P25 members 33 through 64, one record per RX list
  
  // How a key's value is encoded (docs/spec/codeplug-settings.md 3.1): the encoding, never a width. A type is never
@@ -321,7 +321,7 @@ new file mode 100644
 index 0000000..1705fc0
 --- /dev/null
 +++ b/core/radio/radio_tetra.c
-@@ -0,0 +1,785 @@
+@@ -0,0 +1,791 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Copyright (c) 2026 M17Forge contributors
 +// TETRA receive on the radio (radio_tetra.h). The tap's blocks come in the modem's task, which must not wait for a
@@ -466,6 +466,8 @@ index 0000000..1705fc0
 +{
 +	uint8_t buf[BLOB_LEN];
 +	int n = codeplug_kv_get(CODEPLUG_KEY_TETRA_STATE, buf, sizeof buf);
++	if (n < 0)
++		n = codeplug_kv_get(0x2010u, buf, sizeof buf);
 +	if (n > 0 && (unsigned)n <= sizeof buf)
 +		blob_parse(buf, (uint16_t)n, NULL);
 +}
@@ -499,7 +501,11 @@ index 0000000..1705fc0
 +	unsaved = false;
 +	uint8_t buf[BLOB_LEN];
 +	blob_fill(buf, sizeof buf, NULL);
-+	if (codeplug_foreign() || !codeplug_kv_set(CODEPLUG_KEY_TETRA_STATE, buf, sizeof buf))
++	const codeplug_kv_op_t ops[] = {
++		{ 0x2010u, CODEPLUG_KV_REMOVE, NULL },
++		{ CODEPLUG_KEY_TETRA_STATE, sizeof buf, buf },
++	};
++	if (codeplug_foreign() || !codeplug_kv_write(ops, 2))
 +		unsaved = true;
 +}
 +
@@ -4627,7 +4633,7 @@ new file mode 100644
 index 0000000..3469d64
 --- /dev/null
 +++ b/core/tetra/tetra_scan.c
-@@ -0,0 +1,392 @@
+@@ -0,0 +1,393 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Copyright (c) 2026 M17Forge contributors
 +// Searches and scans with the TETRA receiver (tetra_scan.h)
@@ -4649,6 +4655,7 @@ index 0000000..3469d64
 +const tetra_band_t tetra_bands[TETRA_BANDS] = {
 +	{ 390000000u, 395000000u }, { 395000000u, 400000000u }, { 390000000u, 400000000u },
 +	{ 410000000u, 420000000u }, { 420000000u, 430000000u }, { 460000000u, 470000000u },
++	{ 440000000u, 450000000u }, { 450000000u, 460000000u },
 +};
 +
 +static void tuned(tetra_scan_t *s, uint32_t hz, uint32_t now)
@@ -5085,7 +5092,7 @@ index 0000000..586975d
 +
 +// The bands TETRA uses, for a choice: the downlinks, as portapack-tetra's
 +typedef struct { uint32_t lo_hz, hi_hz; } tetra_band_t;
-+#define TETRA_BANDS		6
++#define TETRA_BANDS		8
 +extern const tetra_band_t tetra_bands[TETRA_BANDS];
 +
 +// The band searched: false (and no band) when it has more than TETRA_SCAN_CHANS channels
@@ -5563,7 +5570,7 @@ new file mode 100644
 index 0000000..4504c95
 --- /dev/null
 +++ b/core/ui/ui_tetra.c
-@@ -0,0 +1,1025 @@
+@@ -0,0 +1,1046 @@
 +// SPDX-License-Identifier: GPL-3.0-or-later
 +// Tools > TETRA (CONFIG_TETRA, core/tetra, docs/spec/tetra.md): the system heard, the group talking in big digits, and
 +// the last one. OK: network or direct mode, and the groups, to mark the ones to hear. Context key: what the network says
@@ -6160,12 +6167,26 @@ index 0000000..4504c95
 +static tetra_mem_t edit;		// the one being read, named or written
 +static uint8_t edit_slot;
 +
++// Older firmware shared slot zero with the splash record. Check the full
++// stored length before inspecting the prefix copied by the KV reader.
++static int legacy_mem(uint8_t slot, uint8_t *rec)
++{
++	int n = codeplug_kv_get(0x2000u + slot, rec, TETRA_MEM_REC);
++	if (n < (int)TETRA_MEM_HEAD || n > (int)TETRA_MEM_REC ||
++	    rec[0] != TETRA_MEM_VERSION || n != (int)(TETRA_MEM_HEAD + 3u * rec[18]) ||
++	    !(rec[2] | rec[3] | rec[4] | rec[5]))
++		return -1;
++	return n;
++}
++
 +static bool mem_read(uint8_t slot)
 +{
 +	uint8_t rec[TETRA_MEM_REC];
 +	int n = codeplug_kv_get(MEM_KEY(slot), rec, sizeof rec);
 +
-+	return n > 0 && tetra_mem_decode(rec, n, &edit);
++	if (n < 0)
++		n = legacy_mem(slot, rec);
++	return n > 0 && n <= (int)sizeof rec && tetra_mem_decode(rec, n, &edit);
 +}
 +
 +static void mem_note(uint8_t slot, bool used)
@@ -6190,7 +6211,14 @@ index 0000000..4504c95
 +static void store_job(void *ctx)
 +{
 +	(void)ctx;
-+	(void)(job_len ? codeplug_kv_set(job_key, job_rec, job_len) : codeplug_kv_remove(job_key));
++	uint8_t old[TETRA_MEM_REC];
++	uint8_t slot = job_key - CODEPLUG_KEY_TETRA;
++	codeplug_kv_op_t ops[2];
++	unsigned n = 0;
++	if (legacy_mem(slot, old) > 0)
++		ops[n++] = (codeplug_kv_op_t){ 0x2000u + slot, CODEPLUG_KV_REMOVE, NULL };
++	ops[n++] = (codeplug_kv_op_t){ job_key, job_len ? job_len : CODEPLUG_KV_REMOVE, job_rec };
++	(void)codeplug_kv_write(ops, n);
 +}
 +
 +static bool mem_store(uint8_t slot, bool used)

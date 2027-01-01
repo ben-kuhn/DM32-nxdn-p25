@@ -13,7 +13,7 @@ index 9ac1b9f..637db75 100644
  
  typedef struct {
 diff --git a/tests/host/aprsTest.c b/tests/host/aprsTest.c
-index d9bbbdc..50097b0 100644
+index a0b1359..768ec32 100644
 --- a/tests/host/aprsTest.c
 +++ b/tests/host/aprsTest.c
 @@ -164,6 +164,29 @@ static void test_hdlc(void)

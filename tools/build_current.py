@@ -188,6 +188,9 @@ def run(*args, cwd=None):
 	if args[:2] == ('git', 'apply'):
 		# The build tree is checked out with LF. Some overlay patches have CRLF in the repository.
 		patch = Path(args[-1]).read_bytes().replace(b'\r\n', b'\n')
+		if Path(args[-1]).name == 'ais-rx.patch' and b'T_DTMF, T_CALLER, T_COUNT' in (Path(cwd) / 'core/ui/ui_menus.c').read_bytes():
+			# The optional caller-details overlay appends one more tool to this enum.
+			patch = patch.replace(b'T_DTMF, T_COUNT', b'T_DTMF, T_CALLER, T_COUNT')
 		subprocess.run([*command[:-1], '-'], input=patch, cwd=cwd, check=True)
 	else:
 		subprocess.run(command, cwd=cwd, check=True)
@@ -282,6 +285,8 @@ def prepare(tree, dstar=False, data_rx=False):
 	shutil.copyfile(ROOT / 'experimental/sonde/imet.h', tree / 'core/aprs/imet.h')
 	if data_rx:
 		shutil.copyfile(ROOT / 'experimental/data-rx/data_rx.h', tree / 'core/radio/data_rx.h')
+	else:
+		shutil.copyfile(ROOT / 'experimental/ais/ais_rx.h', tree / 'core/radio/ais_rx.h')
 	run('git', 'apply', '--binary', PATCH_DIR / 'imet-sonde-rx.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'issue127-131-139-dmr.patch', cwd=tree)
 	run('git', 'apply', '--binary', PATCH_DIR / 'issue125-pin-migration.patch', cwd=tree)
@@ -497,6 +502,10 @@ def check_monitor_cw():
 		    '-Wall', '-Wextra', '-Werror', '-pedantic', '-Os',
 		    ROOT / 'experimental/data-rx/test_data_rx.c', '-lm', '-o', binary)
 		run(binary)
+		binary = Path(tmp) / 'ais-rx-test'
+		run(*shlex.split(os.environ.get('HOSTCC', 'cc')), '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-O2',
+		    ROOT / 'experimental/ais/test_ais_rx.c', '-lm', '-o', binary)
+		run(binary)
 
 
 def main():
@@ -530,6 +539,7 @@ def main():
 	                help='include the Mic AGC option for M17 and D-STAR (default on DM32 when either mode is built)')
 	ap.add_argument('--dstar-tx-gmsk', action='store_true',
 	                help='use the experimental Gaussian D-STAR transmitter through the modem FM sample RAM')
+	ap.add_argument('--dmr-log', action='store_true', help='include the receive-only DMR event log in a normal DM32 build')
 	ap.add_argument('--no-m17', action='store_true', help='build with CONFIG_M17=n (M17 voice; Codec 2 real time on the MCU unverified)')
 	ap.add_argument('--no-mdc1200', action='store_true', help='build with CONFIG_MDC1200=n (MDC-1200 ID on FM channels)')
 	ap.add_argument('--weak-uhf-rx', action=argparse.BooleanOptionalAction, default=True,
@@ -547,10 +557,12 @@ def main():
 	                help='write the 220–230 MHz bench build with a separate name and output directory')
 	ap.add_argument('--monitor-cw-tests-only', action='store_true',
 	                help='run native Monitor Scan/CW regression tests without fetching or building firmware')
-	ap.add_argument('--tetra', action='store_true', help='experimental receive-only TETRA, English and Spanish')
+	ap.add_argument('--tetra', action='store_true', help='TETRA RX + LoRa APRS on DM32, English and Spanish')
 	ap.add_argument('--tetra-board', choices=('dm32', 'dm1801pro'), default='dm32',
 	                help='select the handheld for --tetra')
 	args = ap.parse_args()
+	if args.dmr_log and (args.tetra or args.p25_phase2 or args.modem_free or args.p25_phase2_calibration):
+		ap.error('--dmr-log is for the standard DM32 profile')
 	if args.modem_free:
 		if (args.tetra or args.tetra_board != 'dm32' or args.p25_phase2 or args.dstar_tx_gmsk or
 		    args.extended_fm or args.extended_tx or args.bench_tx_1p25m or args.extension):
@@ -730,14 +742,86 @@ def main():
 	# Upstream's Data RX/POCSAG tools and the fork's KISS patches are two implementations of the same
 	# upstream-era FM-audio and Tools changes: the KISS series carries the flat audio path, the upstream
 	# series the Data RX screen and POCSAG RIC entry, and applying both breaks ui_menus.c and the AFSK
-	# board wiring. The fork's images carry the KISS set, so the upstream pair applies only to the
+	# board wiring. The fork's images carry the KISS set, so the upstream patches apply only to the
 	# KISS-free builds (NO_KISS=1; the workflow's experimental P25 Phase 2 image is one).
 	if args.p25_phase2 and os.environ.get('NO_KISS'):
 		run('git', 'apply', '--binary', PATCH_DIR / 'data-rx.patch', cwd=tree)
 		run('git', 'apply', '--binary', PATCH_DIR / 'pocsag-ric.patch', cwd=tree)
-	# The transparent 1200 baud KISS TNC (Tools > KISS on USB): raw AX.25 on the current FM channel, KISS
-	# TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path. Applied after every
-	# upstream patch so the KISS screens and strings are part of the synced UI catalogs and packed assets.
+		run('git', 'apply', '--binary', PATCH_DIR / 'pocsag-rate-alert.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'fm-save-ysf-zone.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'capplus-registration.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'aprs-identity-stack.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'dual-meter-fm-afc.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'nxdn-voice-led.patch', cwd=tree)
+	# RadioFoundry-compatible integer GPS and iMet conversions (contribution #510).
+	run('git', 'apply', '--binary', PATCH_DIR / 'gps-integer-math.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'div64.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'home-rx-talk.patch', cwd=tree)
+	# The Full profile has the standard capture path. Keep the dedicated
+	# TETRA, Phase 2 and Signal Tools workspaces independent.
+	if not (args.tetra or args.p25_phase2 or args.modem_free):
+		for patch in ('ais-rx.patch', 'rds-alerts.patch', 'rds-af.patch'):
+			run('git', 'apply', '--binary', '-C1', PATCH_DIR / patch, cwd=tree)
+	else:
+		run('git', 'apply', '--binary', PATCH_DIR / 'broadcast-station-display.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'auto-receive-jobs.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'satellite-dual-warning.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dtmf-rollover.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'caller-startup.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'display-and-radio-options.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'aprs-heard-and-fm-settle.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'zone-bulk.patch', cwd=tree)
+	if args.dmr_log:
+		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'dmr-rx-log.patch', cwd=tree)
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# Pack the final generated UI assets, without dropping languages or visual styles.
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'zone-bulk-lang.patch', cwd=tree)
+	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'lossless-ui-decode.patch', cwd=tree)
+	if args.modem_free:
+		# Keep the shared iMet decoder and the stock monitor, UI and TX path intact in all other builds.
+		run('git', 'apply', '--binary', PATCH_DIR / 'signal-tools-imet.patch', cwd=tree)
+		run('python3', ROOT / 'tools/integrate_signal_tools.py', tree, cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'signal-tools-tests.patch', cwd=tree)
+	# The version is this repository's commit, the time its commit time: the patched tree is never committed
+	if args.tetra:
+		patches = ['tetra-rx.patch', 'tetra-es.patch', 'tetra-channels.patch', 'tetra-sim-kv.patch', 'tetra-aach-rm.patch', 'tetra-scan-raster.patch', 'tetra-reacquire.patch', 'tetra-cell-lock.patch']
+		if args.tetra_board == 'dm1801pro':
+			patches.append('tetra-dm1801pro.patch')
+		for patch in patches:
+			run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
+		run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# Apply after the optional mode overlays. Default follows M17/D-STAR in config/features.mk
+	# so direct make, release manifests and the mode presets all see the same audio path.
+	if args.tetra_board == 'dm32':
+		run('git', 'apply', '--binary', PATCH_DIR / 'voice-mic-agc.patch', cwd=tree)
+	# The supplied frequency-copy, RTC, D-STAR and WIRES-X fixes target the
+	# final Full tree. Apply their shared changes and the variant-specific
+	# context separately so the optional receive and spectrum paths survive.
+	frequency_profile = ('tetra' if args.tetra else 'p25-phase2' if args.p25_phase2
+	                     else 'modem-free' if args.modem_free else 'full')
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'frequency-copy-local-fixes.patch', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / f'frequency-copy-{frequency_profile}.patch', cwd=tree)
+	# Preserve shared release theme/monitor options and exercise the new UI
+	# navigation through the native simulator.
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'frequency-copy-main-compat.patch', cwd=tree)
+	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'frequency-copy-lang.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'large-bubble-menus.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'dtmf-dcs-ctcss-only.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'radio-channel-delete.patch', cwd=tree)
+	run('git', 'apply', '--binary', PATCH_DIR / 'aprs-beacon-formats.patch', cwd=tree)
+	# Keep each target's existing receiver and codeplug layout. Only the opt-in
+	# TETRA build on this board also links the foreground LoRa APRS modem.
+	if args.tetra_board == 'dm32':
+		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'aprs-rx-auto-tune.patch', cwd=tree)
+		if args.tetra:
+			run('git', 'apply', '--binary', PATCH_DIR / 'tetra-lora-aprs.patch', cwd=tree)
+		run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
+	# The KISS TNC series (Tools > KISS on USB and the packet modems), applied after every upstream patch
+	# and the language/UI overlays: the fork's series is rebased against that full tree, and the synced
+	# catalogs include the KISS strings. The 1200 baud TNC keeps raw AX.25 on the current FM channel with
+	# KISS TXDELAY/PERSIST/SLOTTIME/TXTAIL, no APRS callsign or rate policy in the host path.
 	if not os.environ.get('NO_KISS'):
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-transparent-tnc.patch', cwd=tree)
 		# AX.25 v2.2: a modulo-128 I-frame with the full 256-byte information field is 329 bytes.
@@ -753,40 +837,20 @@ def main():
 		# wait queue normally) and a peer's preamble flags hold the key-up off even when the squelch
 		# does not open. The receive stop moves from job-take to key-up.
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-rx-carrier.patch', cwd=tree)
-	run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
-	# Pack the final generated UI assets, without dropping languages or visual styles.
-	run('python3', ROOT / 'tools/pack_ui_assets.py', tree, cwd=tree)
-	run('git', 'apply', '--binary', PATCH_DIR / 'lossless-ui-decode.patch', cwd=tree)
-	if args.modem_free:
-		# Keep the shared iMet decoder and the stock monitor, UI and TX path intact in all other builds.
-		run('git', 'apply', '--binary', PATCH_DIR / 'signal-tools-imet.patch', cwd=tree)
-		run('python3', ROOT / 'tools/integrate_signal_tools.py', tree, cwd=tree)
-		run('git', 'apply', '--binary', PATCH_DIR / 'signal-tools-tests.patch', cwd=tree)
-	# The version is this repository's commit, the time its commit time: the patched tree is never committed
-	if args.tetra:
-		patches = ['tetra-rx.patch', 'tetra-es.patch', 'tetra-channels.patch']
-		if args.tetra_board == 'dm1801pro':
-			patches.append('tetra-dm1801pro.patch')
-		for patch in patches:
-			run('git', 'apply', '--binary', PATCH_DIR / patch, cwd=tree)
-		run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
-	# Apply after the optional mode overlays. Default follows M17/D-STAR in config/features.mk
-	# so direct make, release manifests and the mode presets all see the same audio path.
-	if args.tetra_board == 'dm32':
-		run('git', 'apply', '--binary', PATCH_DIR / 'voice-mic-agc.patch', cwd=tree)
-	# 9600 GFSK (Phase 3): the FM-keyed software modulator (ported from PACKET/P, MIT) and the
-	# 24 kHz receive copy, behind CONFIG_KISS_GFSK9600 (follows APRS_AFSK). On air with Dire Wolf
-	# MODEM 9600: 1 KiB both directions on all four FECs, 10 KB connected PAT both ways (123 s).
-	# LAST in the series: it is regenerated against the full series state, and git apply leaves
-	# partial results behind when it fails, so it is not retried.
-	if not os.environ.get('NO_KISS') and (PATCH_DIR / 'kiss-gfsk9600.patch').exists():
+		# 9600 GFSK (Phase 3): the FM-keyed software modulator (ported from PACKET/P, MIT) and the
+		# 24 kHz receive copy, behind CONFIG_KISS_GFSK9600 (follows APRS_AFSK). On air with Dire Wolf
+		# MODEM 9600: 1 KiB both directions on all four FECs, 10 KB connected PAT both ways (123 s).
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-gfsk9600.patch', cwd=tree)
-	# C4FSK 9600/19200 (Phase 4): NinoTNC modes 3 and 1 (four-level, BT 0.6, IL2P+CRC) on the same FM-keyed
-	# software modulator plus the second modulator for 19200's outer deviation, and the 4-level receiver
-	# (PACKET/P's pkt_gfsk.c, MIT). Behind CONFIG_KISS_C4FSK (follows KISS_GFSK9600). On air both ways at
-	# both speeds with pdn-soundmodem, 144-byte and 1016-byte frames.
-	if not os.environ.get('NO_KISS') and (PATCH_DIR / 'kiss-c4fsk.patch').exists():
+		# C4FSK 9600/19200 (Phase 4): NinoTNC modes 3 and 1 (four-level, BT 0.6, IL2P+CRC) on the same FM-keyed
+		# software modulator plus the second modulator for 19200's outer deviation, and the 4-level receiver
+		# (PACKET/P's pkt_gfsk.c, MIT). Behind CONFIG_KISS_C4FSK (follows KISS_GFSK9600). On air both ways at
+		# both speeds with pdn-soundmodem, 144-byte and 1016-byte frames.
 		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-c4fsk.patch', cwd=tree)
+		# Merge compatibility: pack the KISS modulation/speed fields into the spare high bits of home_flags and
+		# sound_flags (settings_t stays 472 bytes), fix the rebased AFSK hook brace, and share the mutually
+		# exclusive receive demodulator state in aprs_s so the upstream additions still fit RAM.
+		run('git', 'apply', '--binary', PATCH_DIR / 'kiss-merge-compat.patch', cwd=tree)
+		run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	version = out('git', 'rev-parse', '--short=8', 'HEAD', cwd=ROOT)
 	git_time = out('git', 'log', '-1', '--format=%ct', 'HEAD', cwd=ROOT)
 	p25_phase2_options = ()
