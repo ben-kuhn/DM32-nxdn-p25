@@ -125,3 +125,31 @@ diff --git a/docs/spec/settings-store.md b/docs/spec/settings-store.md
  
  All of these are still layout 1: they were appended before any firmware with the settings store shipped. Page 0
  is full: its later fields went into reserved bytes where 0 already meant
+diff --git a/boards/dm32/freertos_board.h b/boards/dm32/freertos_board.h
+--- a/boards/dm32/freertos_board.h
++++ b/boards/dm32/freertos_board.h
+@@ -37,6 +37,17 @@
+ // presets set their own larger ui stack and keep it.
+ #undef START_TASK_STACK
+ #define START_TASK_STACK        800
++#if CONFIG_P25 && CONFIG_NXDN && CONFIG_YSF
++// The full image needs 608 words for the KISS UI paths and 832 for the radio task. Override any
++// UI stack the language builder defined above: this block is the final word for that budget.
++#undef UI_TASK_STACK_WORDS
++#define UI_TASK_STACK_WORDS     608
++#undef RADIO_TASK_STACK
++#define RADIO_TASK_STACK        832
++#undef configTOTAL_HEAP_SIZE
++#define configTOTAL_HEAP_SIZE   (32 * 1024 + 512 + 4 * ((START_TASK_STACK - 640) + \
++                                (RADIO_TASK_STACK - 768) + (UI_TASK_STACK_WORDS - 504)))
++#else
+ #ifdef UI_TASK_STACK_WORDS
+ #ifdef DMR_TASK_STACK
+ #undef configTOTAL_HEAP_SIZE
+@@ -61,5 +72,6 @@
+ #endif
+ #endif
+ #endif
++#endif
+ 
+ #endif
