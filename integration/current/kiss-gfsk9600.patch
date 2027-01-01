@@ -1,10 +1,12 @@
 diff --git a/config/features.mk b/config/features.mk
 --- a/config/features.mk
 +++ b/config/features.mk
-@@ -314,6 +314,10 @@
+@@ -313,7 +313,11 @@
+ # KISS GFSK 4800 transmit through the air session's 2-level GMSK profile instead of the prompt FIFO's
  # audio tone (needs APRS_AFSK and the board's air provider; core/aprs/gfsk_air.c). The audio path
  # distorts the MSK tone: 1 KiB single-shot frames fail on the peer (bringup-PLAN.md Phase 0/1).
- CONFIG_KISS_GFSK_AIRTX ?= $(if $(filter y,$(CONFIG_APRS_AFSK)),y,n)
+-CONFIG_KISS_GFSK_AIRTX ?= $(if $(filter y,$(CONFIG_APRS_AFSK)),y,n)
++CONFIG_KISS_GFSK_AIRTX ?= $(if $(and $(filter y,$(CONFIG_APRS_AFSK)),$(filter y,$(CONFIG_AIR))),y,n)
 +# KISS GFSK 9600 (G3RUH rate): the FM-keyed software modulator on the SIG_CENTER bias (kiss_softtx.c)
 +# and the receiver on the FM receive copy at 24 kHz (CLK_MGR's 32 kHz divider, core/aprs/gfsk.c). Like
 +# KISS_GFSK_AIRTX it follows APRS_AFSK; off saves the flash/RAM on builds without the modem.
@@ -498,18 +500,23 @@ diff --git a/core/debuglink/debuglink_view.c b/core/debuglink/debuglink_view.c
 diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
 --- a/core/radio/radio_sm.c
 +++ b/core/radio/radio_sm.c
-@@ -50,6 +50,10 @@
+@@ -48,9 +48,15 @@
+ #endif
+ #if CONFIG_P25 || CONFIG_NXDN || CONFIG_YSF
  #include "air/air_session.h"	// air_tx_state_t
++#endif
++// The 4800 air-path GFSK needs the air provider (CONFIG_AIR, gates KISS_GFSK_AIRTX); the 9600
++// software modulator does not, so a preset without the digital mode stacks still builds it.
  #if CONFIG_KISS_GFSK_AIRTX
  #include "aprs/gfsk_air.h"
-+#endif
+ #endif
 +#if CONFIG_KISS_GFSK9600
 +#include "aprs/gfsk.h"
 +#include "kiss_softtx.h"
  #endif
- #endif
  #if CONFIG_NXDN
-@@ -6987,6 +6991,9 @@
+ #include "nxdn/nxdn_codeplug.h"
+@@ -6987,6 +6993,9 @@
  		board.radio->tx_off();
  		sm->tx_end_ms = now_ms;
  	}
@@ -519,7 +526,7 @@ diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
  #if CONFIG_KISS_GFSK_AIRTX
  	if (air_session_is_open(&gfsk_air.session)) {
  		gfsk_air_close(&gfsk_air);	// after tx_off, per air_session_close's contract
-@@ -7094,6 +7101,13 @@
+@@ -7094,6 +7103,13 @@
  		started = board.afsk->tx_start_psk != NULL &&
  			  board.afsk->tx_start_psk(sm->aprs_job.tones, sm->aprs_job.nbits, sm->aprs_job.level,
  						   sm->aprs_job.kiss_speed, sm->aprs_job.kiss_fec != 0);
@@ -533,7 +540,7 @@ diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
  	} else if (sm->aprs_job.kiss_speed == GFSK_MODEM_CODE) {
  #if CONFIG_KISS_GFSK_AIRTX
  		if (aprs_job_gfsk_air(sm)) {
-@@ -7211,10 +7225,13 @@
+@@ -7211,10 +7227,13 @@
  		}
  		break;
  	case APRS_RF_SEND:
@@ -550,7 +557,7 @@ diff --git a/core/radio/radio_sm.c b/core/radio/radio_sm.c
  #else
  		if (!board.afsk->tx_busy()) {
  #endif
-@@ -7272,8 +7289,12 @@
+@@ -7272,8 +7291,12 @@
  	aprs_radio_t r;
  	memset(&r, 0, sizeof(r));
  #if CONFIG_APRS_AFSK
