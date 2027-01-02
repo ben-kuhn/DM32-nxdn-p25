@@ -23,8 +23,10 @@ class AprsProfiles(unittest.TestCase):
                 names = [call.args[-1].name for call in run.call_args_list
                          if call.args[:3] == ('git', 'apply', '--binary')]
                 self.assertEqual(names.count('tetra-lora-aprs.patch'), int(enabled))
+                self.assertEqual(names.count('talkaround-direct.patch'), int(enabled))
                 if enabled:
-                    self.assertEqual(names[-2:], ['aprs-rx-auto-tune.patch', 'tetra-lora-aprs.patch'])
+                    self.assertEqual(names[-3:], ['aprs-rx-auto-tune.patch', 'tetra-lora-aprs.patch',
+                                                  'talkaround-direct.patch'])
                     self.assertLess(names.index('tetra-rx.patch'), names.index('aprs-rx-auto-tune.patch'))
                     self.assertIn('CONFIG_TETRA=y', run.call_args.args)
                     self.assertIn('GITVERSION=eeb1b0ef-tetra', run.call_args.args)
@@ -64,8 +66,9 @@ class BuildTreeGuards(unittest.TestCase):
                 self.assertLess(applied.index('frequency-copy-lang.patch'), applied.index('large-bubble-menus.patch'))
                 self.assertEqual(applied.count('dtmf-dcs-ctcss-only.patch'), 1)
                 self.assertLess(applied.index('large-bubble-menus.patch'), applied.index('dtmf-dcs-ctcss-only.patch'))
-                self.assertEqual(applied[-4:], ['dtmf-dcs-ctcss-only.patch', 'radio-channel-delete.patch',
-                                                'aprs-beacon-formats.patch', 'aprs-rx-auto-tune.patch'])
+                self.assertEqual(applied[-5:], ['dtmf-dcs-ctcss-only.patch', 'radio-channel-delete.patch',
+                                                'aprs-beacon-formats.patch', 'aprs-rx-auto-tune.patch',
+                                                'talkaround-direct.patch'])
                 self.assertNotIn('tetra-lora-aprs.patch', applied)
                 self.assertNotIn('aprs-lora-beacon-format.patch', applied)
                 self.assertEqual(applied.count('radio-issues-dec14.patch'), 1)

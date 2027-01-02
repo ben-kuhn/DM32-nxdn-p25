@@ -90,8 +90,17 @@ la confirmación en el radio sigue pendiente. [Detalles y prueba de recepción](
 ## Talk Around y acceso directo al VFO
 
 En **Ajustes → Teclas**, puedes asignar **Modo directo (Talk Around)** a la pulsación corta
-o larga de una tecla programable. En un canal convencional FM o DMR con desplazamiento,
-transmite en la frecuencia de recepción. Pulsa la tecla otra vez para recuperar el desplazamiento.
+o larga de una tecla programable. También puedes usar **Quick → 9**. En un canal convencional
+o un VFO con desplazamiento, Direct usa la frecuencia de recepción para transmitir en FM,
+DMR o P25. Pulsa de nuevo para recuperar la frecuencia de transmisión programada.
+El cambio es temporal y conserva el codeplug.
+
+En **FM** se conserva la escucha en la salida del repetidor, incluso al soltar PTT.
+La transmisión directa usa el CTCSS o DCS de recepción, o va sin tono si la recepción
+es por portadora. En **P25 convencional** se conserva el destino y se transmite con
+el NAC de recepción. Si es comodín, se usa el NAC de transmisión y, si ambos son
+comodines, el predeterminado (0x293). El monitor digital solo afecta a la escucha.
+Direct queda desactivado en canales de solo recepción, sin desplazamiento o troncales.
 
 Mantén pulsado **Back** para ir al VFO que ya tienes configurado en el radio.
 La pulsación corta sigue retrocediendo en los menús.

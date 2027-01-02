@@ -13,6 +13,7 @@ on:
       - 'integration/current/aprs-beacon-formats.patch'
       - 'integration/current/aprs-rx-auto-tune.patch'
       - 'integration/current/tetra-lora-aprs.patch'
+      - 'integration/current/talkaround-direct.patch'
       - 'tools/build_current.py'
       - 'tools/*signal*.py'
       - 'tools/integrate_*.py'
