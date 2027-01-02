@@ -8,6 +8,7 @@ on:
       - '.github/workflows/signal-tools-build.yml'
       - 'experiments/signal-tools/**'
       - 'integration/current/signal-tools-*.patch'
+      - 'integration/current/satellite-tracking.patch'
       - 'integration/current/dtmf-dcs-ctcss-only.patch'
       - 'integration/current/radio-channel-delete.patch'
       - 'integration/current/aprs-beacon-formats.patch'

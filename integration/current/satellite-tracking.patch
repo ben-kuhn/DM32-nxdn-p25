@@ -10545,8 +10545,8 @@ index 00000000..733e38fe
 +        check(False, "malformed epoch rejected")
 +    except tle.SatelliteTleError:
 +        check(True, "malformed epoch rejected")
-+    stale_record = make_record(12345, day=1)
-+    stale = tle.validate_record(stale_record)
++    past_limit = result["epoch"] + dt.timedelta(days=tle.DEFAULT_MAX_AGE_DAYS + 1)
++    stale = tle.validate_record(record, now=past_limit)
 +    check(stale["stale"], "old TLE is reported stale")
 +    try:
 +        tle.validate_record(record, max_age_days=0)
