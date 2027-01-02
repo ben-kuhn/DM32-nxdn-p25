@@ -601,7 +601,7 @@ index 442f56e..35ed69d 100644
 +		  sm->view.state != RS_TX;
  	r.rx_hz = radio_rx_frequency(&sm->view);
  	const channel_t *voice_ch = &sm->view.ch;
- 	bool reverse = radio_fm_reverse(&sm->view);
+ 	bool simplex = CONFIG_TALKAROUND && sm->view.talkaround;
 diff --git a/core/settings/settings.h b/core/settings/settings.h
 index 0a532de..da24f54 100644
 --- a/core/settings/settings.h

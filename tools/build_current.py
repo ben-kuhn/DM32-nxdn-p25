@@ -817,6 +817,7 @@ def main():
 		run('git', 'apply', '--binary', '-C1', PATCH_DIR / 'aprs-rx-auto-tune.patch', cwd=tree)
 		if args.tetra:
 			run('git', 'apply', '--binary', PATCH_DIR / 'tetra-lora-aprs.patch', cwd=tree)
+		run('git', 'apply', '--binary', PATCH_DIR / 'talkaround-direct.patch', cwd=tree)
 		run('python3', tree / 'tools/i18n.py', '--sync', cwd=tree)
 	# The KISS TNC series (Tools > KISS on USB and the packet modems), applied after every upstream patch
 	# and the language/UI overlays: the fork's series is rebased against that full tree, and the synced
